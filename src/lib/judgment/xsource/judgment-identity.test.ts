@@ -148,3 +148,25 @@ describe("§2 同一性: 判断はAI、検証は客観的な整合だけ", () =>
     expect(o.quotes).toEqual([{ field: "store", quote: "【店】" }]);
   });
 });
+
+describe("PILOT_READINESS §2: 未照合を独立にしない・結論の客観的な矛盾", () => {
+  const judge: IdentityJudge = async () => ({ relation: "independent", targetId: null, action: "create_new", why: "w", judgments: [], costJpy: 0.1 });
+  it("相手を全て読めないとき・時間が無いとき・AIの出力が不正なときは未照合（pending）。候補0件を独立にするのは、相手を全て読めたときだけ", async () => {
+    const none = { opportunity: nw({ store: "まったく別", product: "無関係", urls: [] }), existing: [ex({})], judge, basisAt: "2026-11-25T00:00:00Z" };
+    expect(await judgeIdentity({ ...none, existingComplete: false })).toMatchObject({ relation: "unknown", pending: "load_failed", needsHuman: true });
+    expect(await judgeIdentity({ ...none, existingComplete: true })).toMatchObject({ relation: "independent", verified: true });
+    expect(await judgeIdentity({ opportunity: nw(), existing: [ex({})], judge, noTime: true, basisAt: "2026-11-25T00:00:00Z" })).toMatchObject({ pending: "no_time" });
+    const bad: IdentityJudge = async () => ({ relation: "unknown", targetId: null, action: "ask_human", why: "", judgments: [], costJpy: 0.1, bad: true }) as never;
+    expect(await judgeIdentity({ opportunity: nw(), existing: [ex({})], judge: bad, basisAt: "2026-11-25T00:00:00Z" })).toMatchObject({ pending: "judge_failed" });
+  });
+  it("全体の結論・照合先の個別の判断・予定の操作が食い違えば未検証（人の確認）。意味の判断は書き換えない", () => {
+    const cands = retrieveIdentityCandidates(nw(), [ex({})]);
+    const cite = [{ side: "existing" as const, field: "store", value: "駅前店" }];
+    const a = verifyIdentity({ relation: "same", targetId: "L1", action: "create_new", why: "w", judgments: [{ targetId: "L1", relation: "same", why: "w", cites: cite, diffs: [] }] }, nw(), cands);
+    expect(a.issues).toContain("action_conflicts_relation");
+    const b = verifyIdentity({ relation: "same", targetId: "L1", action: "link_existing", why: "w", judgments: [{ targetId: "L1", relation: "independent", why: "w", cites: cite, diffs: [] }] }, nw(), cands);
+    expect(b.issues).toContain("overall_conflicts_target_judgment");
+    const c = verifyIdentity({ relation: "independent", targetId: null, action: "create_new", why: "w", judgments: [{ targetId: "L1", relation: "same", why: "w", cites: cite, diffs: [] }] }, nw(), cands);
+    expect(c).toMatchObject({ verified: false, needsHuman: true });
+  });
+});

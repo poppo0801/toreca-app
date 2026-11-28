@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { ABSENCE_LABELS, DATE_FIELDS, FIELD_LABELS, LOTTERY_FIELDS } from "@/lib/judgment/xsource/lottery-fields";
 import { diffProposal, summarizeProposals } from "@/lib/judgment/xsource/proposal-summary";
 import type { ProposalView } from "@/lib/server/proposals/store";
+import { ProposalConfirm } from "@/components/proposal-confirm";
 
 /**
  * 新AIの登録案（プレビュー）。候補の詳細の中に、折りたたみで表示する（Stage 10Z・開発専用。PROPOSAL_PREVIEW=on のローカル環境だけ）。
@@ -54,8 +55,14 @@ const truthFieldLabel = (k: string): string => (k.endsWith("__none") ? `${FIELD_
 /** 同一性（登録済みの抽選・他の候補との照合）の結果。照合先・理由・差・予定の操作。抽選は変えていない（人が決める） */
 const IDENTITY_ACTION: Record<string, string> = { link_existing: "既存に情報源を結び付ける", update_existing: "既存を更新・補足する", create_new: "新規に登録する", ask_human: "人が確認する" };
 function IdentityLine({ field }: { field: unknown }) {
-  const id = (field as { value?: string; identity?: { relation: string; targetId: string | null; action: string; why: string; verified: boolean; needsHuman: boolean; retrieved: number; judgments?: { targetId: string; diffs: string[] }[] } } | undefined)?.identity;
+  const id = (field as { value?: string; identity?: { relation: string; targetId: string | null; action: string; why: string; verified: boolean; needsHuman: boolean; retrieved: number; pending?: string; judgments?: { targetId: string; diffs: string[] }[] } } | undefined)?.identity;
   if (!id) return null;
+  if (id.pending)
+    return (
+      <p className="text-warn" data-testid="proposal-identity">
+        照合: 未照合<span className="text-muted-foreground">（{id.why}）</span>
+      </p>
+    );
   const v = (field as { value?: string }).value;
   const diffs = id.judgments?.find((j) => j.targetId === id.targetId)?.diffs ?? [];
   const target = id.targetId ? (id.targetId.startsWith("p:") ? "別の候補の登録案" : <a className="underline" href={`/lotteries?focus=${id.targetId}`}>登録済みの抽選</a>) : null;
@@ -171,7 +178,7 @@ function TruthRow({ r, onChange, onRemove, current }: { r: Row; onChange: (r: Ro
   );
 }
 
-function ProposalCard({ p, onDone }: { p: ProposalView; onDone: () => void }) {
+function ProposalCard({ p, onDone, confirm }: { p: ProposalView; onDone: () => void; /** 人が確定する登録案（既定OFF） */ confirm?: { candidateId: string } }) {
   const [editing, setEditing] = useState(false);
   const [note, setNote] = useState("");
   const [rows, setRows] = useState<Row[]>([]);
@@ -255,6 +262,7 @@ function ProposalCard({ p, onDone }: { p: ProposalView; onDone: () => void }) {
       )}
       {p.possibly_same.length > 0 && <p className="text-warn">同じ応募機会の可能性がある別の登録案が {p.possibly_same.length} 件あります（統合はしていません）</p>}
       <IdentityLine field={p.fields._identity} />
+      {confirm && (p.decision === "register" || p.decision === "tentative") && <ProposalConfirm proposalId={p.id} version={p.version} candidateId={confirm.candidateId} />}
       {p.reviewOutdated && p.reviewedVersion && (
         <div className="rounded border border-warn p-1.5 text-warn" data-testid="proposal-diff">
           <p className="font-medium">再評価で変わった点（前回レビューは v{p.reviewedVersion.version}・現行は v{p.version}）</p>
@@ -346,7 +354,7 @@ function ProposalCard({ p, onDone }: { p: ProposalView; onDone: () => void }) {
   );
 }
 
-export function ProposalPreview({ proposals, shadow, candidateId }: { proposals: ProposalView[]; /** 本番シャドー: 読み取りとレビューの記録だけ（登録案の作成ボタンを出さない） */ shadow?: boolean; /** 取りこぼしの記録先の候補 */ candidateId?: string }) {
+export function ProposalPreview({ proposals, shadow, candidateId, confirmable }: { proposals: ProposalView[]; /** 本番シャドー: 読み取りとレビューの記録だけ（登録案の作成ボタンを出さない） */ shadow?: boolean; /** 取りこぼしの記録先の候補 */ candidateId?: string; /** 人が確定する登録案の操作（PILOT_READINESS・既定OFF） */ confirmable?: boolean }) {
   const router = useRouter();
   const [busy, start] = useTransition();
   const [msg, setMsg] = useState("");
@@ -368,7 +376,7 @@ export function ProposalPreview({ proposals, shadow, candidateId }: { proposals:
         ) : (
           <ul className="space-y-2">
             {proposals.map((p) => (
-              <ProposalCard key={p.id} p={p} onDone={() => router.refresh()} />
+              <ProposalCard key={p.id} p={p} onDone={() => router.refresh()} {...(confirmable && candidateId ? { confirm: { candidateId } } : {})} />
             ))}
           </ul>
         )}

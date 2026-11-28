@@ -35,7 +35,7 @@ describe.skipIf(!dbTestsEnabled)("Phase 3: 本番シャドーの登録案ジョ�
     PROPOSAL_PROD_APPROVED: "yes",
     PROPOSAL_PROD_HOUSEHOLDS: hid,
     SHADOW_ANTHROPIC_API_KEY: "scripted-shadow-key-not-real-0000",
-    ...extra,
+    SHADOW_IDENTITY: "off", /* 照合は phase3-identity・pilot-confirm の結合テストで確認（ここは予算・ロック・キーの検査。台本のクライアントは照合の道具に答えない） */ ...extra,
   });
   const setSettings = async (over: Record<string, unknown> = {}) => {
     const { error } = await admin.from("shadow_settings").upsert({ household_id: hid, enabled: true, enqueue_enabled: true, daily_budget_jpy: 10, monthly_budget_jpy: 100, per_case_cap_jpy: 3, max_jobs_per_run: 3, retention_days: 30, valid_until: null, total_budget_jpy: null, total_since: null, run_lock_by: null, run_lock_until: null, ...over });

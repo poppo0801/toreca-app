@@ -6,6 +6,7 @@ import { NOT_INTERNAL_TEASER } from "@/lib/collector/teaser-filter";
 import { conditionsFromRow } from "@/lib/server/collector/run";
 import { loadAppData } from "@/lib/server/lottery-service";
 import { proposalPreviewEnabled, proposalShadowViewEnabled } from "@/lib/server/proposals/flag";
+import { proposalConfirmEnabled } from "@/lib/server/proposals/confirm";
 import { loadProposals } from "@/lib/server/proposals/store";
 import { isSupabaseMode } from "@/lib/supabase/env";
 import { createClient } from "@/lib/supabase/server";
@@ -52,5 +53,5 @@ export default async function CandidatesPage({ searchParams }: { searchParams?: 
   const shadowView = proposalShadowViewEnabled(); // 本番シャドー: 読み取り（現行の候補と並べて見る）とレビューの記録だけ。登録案の生成は画面から行えない
   const preview = proposalPreviewEnabled() || shadowView;
   const proposals = preview ? await loadProposals(db as never, candidates.map((c) => c.id)).catch(() => ({})) : undefined;
-  return <CandidatesView candidates={candidates as unknown as CandidateView[]} proposals={proposals} proposalPreview={preview} proposalShadow={shadowView} evalScope={evalScope} />;
+  return <CandidatesView candidates={candidates as unknown as CandidateView[]} proposals={proposals} proposalPreview={preview} proposalShadow={shadowView} proposalConfirm={preview && proposalConfirmEnabled()} evalScope={evalScope} />;
 }

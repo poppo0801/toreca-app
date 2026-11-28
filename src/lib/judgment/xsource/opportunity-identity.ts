@@ -85,7 +85,7 @@ const urlKeys = (urls: readonly string[]): Set<string> => new Set(urls.map((u) =
  * 比べる相手を広く集めて、手がかりの強い順に max 件返す。同じかどうかは決めない（AIの判断）。
  */
 export function retrieveIdentityCandidates(o: NewOpportunity, existing: readonly ExistingOpportunity[], opts: { max?: number } = {}): IdentityCandidate[] {
-  const max = opts.max ?? 8;
+  const max = opts.max ?? 12;
   const myUrls = urlKeys(o.urls);
   const store = n(o.store);
   const product = n(o.product);
@@ -155,6 +155,11 @@ export interface IdentityResult extends IdentityDecision {
   needsHuman: boolean;
   costJpy: number | null;
   model: string | null;
+  /**
+   * PILOT_READINESS §2: 照合が終わっていない理由（読み取りの失敗・時間・予算・AI呼び出しの失敗）。あれば「未照合」。
+   * 未照合は独立（新規）として扱わない。次の実行で照合だけをやり直す（調査はやり直さない）
+   */
+  pending?: "load_failed" | "no_time" | "budget" | "judge_failed" | "no_judge";
 }
 
 export type IdentityJudge = (input: { opportunity: NewOpportunity; candidates: IdentityCandidate[]; basisAt: string; budgetJpy?: number }) => Promise<(IdentityDecision & { costJpy: number | null }) | null>;
@@ -289,6 +294,12 @@ export function verifyIdentity(d: IdentityDecision, o: NewOpportunity, cands: re
       for (const c of j.cites) if (!valueIn(c.value, c.side === "new" ? newHay : exHay)) issues.push(`cite_not_found:${c.side}:${c.field}`.slice(0, 60));
     }
   }
+  // 全体の結論・個別の判断・予定の操作の客観的な矛盾（PILOT_READINESS §2-5）。意味の判断は上書きせず、人の確認へ回す
+  const tj = d.targetId ? d.judgments.find((j) => j.targetId === d.targetId) : undefined;
+  if (tj && (d.relation === "same" || d.relation === "update") && tj.relation !== "same" && tj.relation !== "update") issues.push("overall_conflicts_target_judgment");
+  if ((d.relation === "same" || d.relation === "update") && d.action === "create_new") issues.push("action_conflicts_relation");
+  if ((d.relation === "independent" || d.relation === "same_campaign_other") && (d.action === "link_existing" || d.action === "update_existing")) issues.push("action_conflicts_relation");
+  if (d.relation === "independent" && d.judgments.some((j) => j.relation === "same" || j.relation === "update")) issues.push("overall_conflicts_judgments");
   const target = d.targetId ? byId.get(d.targetId) : undefined;
   const changesExisting = d.relation === "same" || d.relation === "update";
   const needsHuman = issues.length > 0 || d.relation === "unknown" || d.action === "ask_human" || (changesExisting && !!target?.humanConfirmed);
@@ -296,23 +307,27 @@ export function verifyIdentity(d: IdentityDecision, o: NewOpportunity, cands: re
 }
 
 /** 1つの応募機会の同一性の判断（検索→AI→検証）。候補が無ければAIを呼ばない（費用0・independent）。予算が無ければ unknown（人の確認） */
-export async function judgeIdentity(a: { opportunity: NewOpportunity; existing: readonly ExistingOpportunity[]; judge?: IdentityJudge; budget?: CallBudget; reserveJpy?: number; basisAt: string; model?: string | null; max?: number }): Promise<IdentityResult> {
+export async function judgeIdentity(a: { opportunity: NewOpportunity; existing: readonly ExistingOpportunity[]; /** 照合の相手を全て読めたか（false なら未照合。部分の結果で「相手なし」にしない） */ existingComplete?: boolean; /** 時間が足りず呼ばない（未照合） */ noTime?: boolean; judge?: IdentityJudge; budget?: CallBudget; reserveJpy?: number; basisAt: string; model?: string | null; max?: number }): Promise<IdentityResult> {
   const cands = retrieveIdentityCandidates(a.opportunity, a.existing, { max: a.max ?? 8 });
   const view = cands.map((c) => ({ id: c.target.id, kind: c.target.kind, signals: c.signals, score: c.score }));
   const base = { retrieved: cands.length, candidates: view, model: a.model ?? null };
+  const pending = (why: NonNullable<IdentityResult["pending"]>, text: string, issues: string[] = []): IdentityResult => ({ ...base, relation: "unknown", targetId: null, action: "ask_human", why: text, judgments: [], verified: false, issues: [...issues, why], needsHuman: true, costJpy: 0, pending: why });
+  if (a.existingComplete === false) return pending("load_failed", "照合の相手（登録済みの抽選・他の候補）を全て読めなかったため未照合（次の実行で照合をやり直す）");
   if (!cands.length) return { ...base, relation: "independent", targetId: null, action: "create_new", why: "比べる相手が見つからない（登録済みの抽選・他の候補に、店舗・商品・URLの手がかりが重なるものが無い）", judgments: [], verified: true, issues: [], needsHuman: false, costJpy: 0 };
-  if (!a.judge) return { ...base, relation: "unknown", targetId: null, action: "ask_human", why: "同一性の判断（AI）が使えない", judgments: [], verified: false, issues: ["no_judge"], needsHuman: true, costJpy: 0 };
+  if (a.noTime) return pending("no_time", "実行の時間枠に照合が収まらないため未照合（次の実行で照合だけをやり直す）");
+  if (!a.judge) return pending("no_judge", "同一性の判断（AI）が使えないため未照合");
   const input = { opportunity: a.opportunity, candidates: cands, basisAt: a.basisAt, ...(a.budget ? { budgetJpy: a.budget.remainingJpy } : {}) };
   const worst = (a.judge as { worstCostJpy?: (i: typeof input) => number }).worstCostJpy?.(input);
   const s = a.budget?.start("identity_judge", Math.max(a.reserveJpy ?? 0.3, worst ?? 0));
-  if (s && !s.ok) return { ...base, relation: "unknown", targetId: null, action: "ask_human", why: "予算の都合で同一性を判断していない（未完了）", judgments: [], verified: false, issues: [`budget_${s.reason}`], needsHuman: true, costJpy: 0 };
+  if (s && !s.ok) return pending("budget", "予算の都合で未照合（次の実行で照合だけをやり直す）", [`budget_${s.reason}`]);
   let d: Awaited<ReturnType<IdentityJudge>> = null;
   try {
     d = await a.judge(input);
   } finally {
     if (s && s.ok) s.finish(d?.costJpy ?? null);
   }
-  if (!d) return { ...base, relation: "unknown", targetId: null, action: "ask_human", why: "同一性の判断の呼び出しに失敗した", judgments: [], verified: false, issues: ["judge_failed"], needsHuman: true, costJpy: null };
+  if (!d) return { ...pending("judge_failed", "同一性の判断の呼び出しに失敗したため未照合（次の実行で照合だけをやり直す）"), costJpy: null };
+  if ((d as { bad?: boolean }).bad) return { ...pending("judge_failed", "同一性の判断の出力が不正だったため未照合（次の実行で照合だけをやり直す）"), costJpy: d.costJpy };
   const v = verifyIdentity(d, a.opportunity, cands);
   return { ...base, relation: d.relation, targetId: d.targetId, action: d.action, why: d.why, judgments: d.judgments, verified: v.verified, issues: v.issues, needsHuman: v.needsHuman, costJpy: d.costJpy };
 }

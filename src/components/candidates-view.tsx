@@ -43,7 +43,7 @@ async function post(body: Record<string, unknown>): Promise<{ ok: boolean; error
   }
 }
 
-export function CandidatesView({ candidates, proposals, proposalPreview, proposalShadow, evalScope }: { /** 管理用の評価の範囲（処理済み・失敗・登録案なしも含む） */ evalScope?: boolean; proposalShadow?: boolean; candidates: CandidateView[]; /** 新AIの登録案（プレビュー。開発専用・既定は無し） */ proposals?: Record<string, ProposalView[]>; proposalPreview?: boolean }) {
+export function CandidatesView({ candidates, proposals, proposalPreview, proposalShadow, proposalConfirm, evalScope }: { /** 人が確定する登録案の操作（PILOT_READINESS・既定OFF） */ proposalConfirm?: boolean; /** 管理用の評価の範囲（処理済み・失敗・登録案なしも含む） */ evalScope?: boolean; proposalShadow?: boolean; candidates: CandidateView[]; /** 新AIの登録案（プレビュー。開発専用・既定は無し） */ proposals?: Record<string, ProposalView[]>; proposalPreview?: boolean }) {
   const { profile } = useApp();
   // 抽選候補の管理（登録・除外・ルール）は管理者のプロフィールのみ（Stage 7J）。判定はプロフィールID（isAdmin）。サーバー側の操作も同じ判定で拒否する
   if (profile.isAdmin !== true) {
@@ -59,7 +59,7 @@ export function CandidatesView({ candidates, proposals, proposalPreview, proposa
   }
   return (
     <UndoToastProvider>
-      <CandidatesInner candidates={candidates} proposals={proposals} proposalPreview={proposalPreview} proposalShadow={proposalShadow} evalScope={evalScope} />
+      <CandidatesInner candidates={candidates} proposals={proposals} proposalPreview={proposalPreview} proposalShadow={proposalShadow} proposalConfirm={proposalConfirm} evalScope={evalScope} />
     </UndoToastProvider>
   );
 }
@@ -80,7 +80,7 @@ function aiUncertainty(ps: ProposalView[] | undefined): number {
   return Math.max(...ps.map((p) => (p.fields._ask_human?.value ? 4 : p.decision === "none" ? 3 : !p.verified ? 2 : p.decision === "tentative" ? 1 : 0)));
 }
 
-function CandidatesInner({ candidates, proposals, proposalPreview, proposalShadow, evalScope }: { evalScope?: boolean; proposalShadow?: boolean; candidates: CandidateView[]; proposals?: Record<string, ProposalView[]>; proposalPreview?: boolean }) {
+function CandidatesInner({ candidates, proposals, proposalPreview, proposalShadow, proposalConfirm, evalScope }: { proposalConfirm?: boolean; evalScope?: boolean; proposalShadow?: boolean; candidates: CandidateView[]; proposals?: Record<string, ProposalView[]>; proposalPreview?: boolean }) {
   const router = useRouter();
   const { data, now, profile } = useApp();
   const toast = useUndoToast();
@@ -322,7 +322,7 @@ function CandidatesInner({ candidates, proposals, proposalPreview, proposalShado
         </div>
       )}
 
-      {detail && <DetailSheet c={detail} proposals={proposalPreview ? proposals?.[detail.id] ?? [] : undefined} shadow={proposalShadow} onClose={() => setDetail(null)} onRegister={() => { setEditing(detail); setDetail(null); }} onExclude={() => { setExcluding(detail); setDetail(null); }} />}
+      {detail && <DetailSheet c={detail} proposals={proposalPreview ? proposals?.[detail.id] ?? [] : undefined} shadow={proposalShadow} confirmable={proposalConfirm} onClose={() => setDetail(null)} onRegister={() => { setEditing(detail); setDetail(null); }} onExclude={() => { setExcluding(detail); setDetail(null); }} />}
       {excluding && <ExcludeReasonSheet candidate={excluding} others={rows} onClose={() => setExcluding(null)} onDone={(r) => onExcluded(excluding, r)} />}
       {editing?.draft?.input && (
         <LotteryFormDialog
@@ -343,7 +343,7 @@ function CandidatesInner({ candidates, proposals, proposalPreview, proposalShado
 }
 
 /** 候補の詳細（確認・登録・除外の判断に使う項目と根拠） */
-function DetailSheet({ c, proposals, shadow, onClose, onRegister, onExclude }: { c: CandidateView; proposals?: ProposalView[]; shadow?: boolean; onClose: () => void; onRegister: () => void; onExclude: () => void }) {
+function DetailSheet({ c, proposals, shadow, confirmable, onClose, onRegister, onExclude }: { c: CandidateView; proposals?: ProposalView[]; shadow?: boolean; confirmable?: boolean; onClose: () => void; onRegister: () => void; onExclude: () => void }) {
   const f = candidateFacts(c);
   const uniqueReasons = [...new Set(c.reasons)];
   return (
@@ -389,7 +389,7 @@ function DetailSheet({ c, proposals, shadow, onClose, onRegister, onExclude }: {
               元の情報を開く
             </a>
           )}
-          {proposals !== undefined && <ProposalPreview proposals={proposals} shadow={shadow} candidateId={c.id} />}
+          {proposals !== undefined && <ProposalPreview proposals={proposals} shadow={shadow} candidateId={c.id} confirmable={confirmable} />}
           <div className="flex justify-end gap-1.5">
             <Button size="sm" variant="outline" onClick={onExclude}>
               除外

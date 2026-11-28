@@ -247,3 +247,43 @@ test("実AIの登録案の表示（モード・費用）・再評価後の差分
   await page.screenshot({ path: "test-results/jie-identity-390.png" });
   expect((await counts(a, hid)).lotteries).toBe(0);
 });
+
+// PILOT_READINESS §3: 人が確定する登録案（既定OFF。PROPOSAL_CONFIRM=on の実行だけ）
+test("人が確定する登録案: 既存と同じなら結び付け（確認つき）・未照合は確定できない（390px）", async ({ page }) => {
+  test.skip(!on || process.env.PROPOSAL_CONFIRM !== "on", "PROPOSAL_PREVIEW=on かつ PROPOSAL_CONFIRM=on の実行だけ");
+  test.setTimeout(240_000);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await login(page);
+  const { a, hid, candidateId } = await seed();
+  const chain = (await a.from("chains").insert({ household_id: hid, name: "E2E確定系列" }).select("id").single()).data!.id as string;
+  const store = (await a.from("stores").insert({ household_id: hid, chain_id: chain, name: "新宿本店" }).select("id").single()).data!.id as string;
+  const lot = (await a.from("lotteries").insert({ household_id: hid, chain_id: chain, store_id: store, apply_deadline_precision: "date_only", apply_deadline_date: "2099-01-20", receive_method: "store", apply_method: "web", event_state: "open", limit_basis: "account", limit_max_count: 1, source_kind: "auto", source_urls: ["https://e2e10z.example.invalid/orig"] } as never).select("id").single()).data!.id as string;
+  const base = { household_id: hid, candidate_id: candidateId, post_id: "910000001", url_status: "url_from_item", source_urls: [], link_hosts: [], decision: "register", verified: true, held_reasons: [], end_reason: "sufficient", apply_unit: "one_form_one", apply_unit_basis: "observed", unknowns: [], pages: [], possibly_same: [], mode: "real", model_id: "claude-haiku-5-5", prompt_version: "10z-18", cost_jpy: 0.5, turns: 2, stop_reason: "sufficient", version: 1 };
+  const f = (store: string, identity: { pending?: string; [k: string]: unknown }) => ({ store: { value: store, basis: "observed", quote: `【${store}】`, evidence: "p1", support: "literal_in_quote" }, product: { value: "拡張パック", basis: "observed", quote: "拡張パック 抽選", evidence: "p1", support: "literal_in_quote" }, deadline: { value: "2099-01-20", basis: "observed", quote: "1/20まで", evidence: "p1", support: "literal_in_quote" }, _identity: { value: identity.pending ? "未照合" : "既存と同じ（登録済みの抽選）", basis: "inferred", identity } });
+  await a.from("registration_proposals").insert({ ...base, item_no: 1, item_label: "《新宿本店（東京）- 1件》", proposal_key: "aa11bb22cc33dd44ee55ff66", input_hash: "6666666666666666", fields: f("新宿本店", { relation: "same", targetId: lot, action: "link_existing", why: "同じ店舗・同じ締切", verified: true, needsHuman: false, retrieved: 1, candidates: [{ id: lot }], judgments: [{ targetId: lot, diffs: [] }], at: new Date().toISOString() }) as never } as never);
+  await a.from("registration_proposals").insert({ ...base, item_no: 2, item_label: "《渋谷西口店（東京）- 1件》", proposal_key: "bb22cc33dd44ee55ff66aa11", input_hash: "7777777777777777", fields: f("渋谷西口店", { relation: "unknown", targetId: null, action: "ask_human", why: "読み取りに失敗", verified: false, needsHuman: true, pending: "load_failed", retrieved: 0, candidates: [] }) as never } as never);
+  await page.goto("/lotteries/candidates");
+  await page.getByTestId("candidate-card").first().getByRole("button").first().click();
+  const panel = page.getByTestId("candidate-detail").getByTestId("proposal-preview");
+  const card1 = panel.getByTestId("proposal-card").filter({ hasText: "新宿本店" }).first();
+  const card2 = panel.getByTestId("proposal-card").filter({ hasText: "渋谷西口店" }).first();
+  // 未照合は確定できない
+  await card2.getByTestId("proposal-confirm-open").click();
+  await expect(card2.getByTestId("proposal-confirm-blocker")).toContainText("照合が終わっていません");
+  await expect(card2.getByTestId("proposal-confirm-create")).toHaveCount(0);
+  // 既存と同じ（検証済み）: 新規にするには確認が要る。結び付けは表示された照合先だけ
+  await card1.getByTestId("proposal-confirm-open").click();
+  await expect(card1.getByTestId("proposal-confirm-ack-reason")).toContainText("既存と同じ");
+  await expect(card1.getByTestId("proposal-confirm-create")).toBeDisabled();
+  await card1.getByTestId("proposal-confirm").scrollIntoViewIfNeeded();
+  await page.screenshot({ path: "test-results/pilot-confirm-390.png" });
+  await card1.getByTestId("proposal-confirm-link").click();
+  // 結び付けると候補は処理済みになり、一覧・詳細から外れる（画面の更新）。結果はDBで確かめる
+  await expect.poll(async () => (await a.from("collection_candidates").select("status").eq("id", candidateId).single()).data?.status, { timeout: 15_000 }).toBe("duplicate");
+  const after = (await a.from("lotteries").select("source_urls").eq("id", lot).single()).data!;
+  expect(after.source_urls).toContain(evidence.url);
+  expect((await a.from("collection_candidates").select("status,lottery_id").eq("id", candidateId).single()).data).toMatchObject({ status: "duplicate", lottery_id: lot });
+  expect((await counts(a, hid)).lotteries).toBe(1); // 新しい抽選は作られない
+  const w = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  expect(w).toBeLessThanOrEqual(1);
+});
