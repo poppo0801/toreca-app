@@ -49,8 +49,9 @@ describe.skipIf(!dbTestsEnabled)("Phase 3: 登録案の同一性（既存の抽�
     const stored = buildEvidence({ url, kind: "x_post", post: { text: "【架空ホビー駅前店】拡張パック 架空の名前 抽選販売 応募期間 11月30日23:59まで", links: [] } }, "2026-11-25T00:00:00Z");
     const cand = (await u1.from("collection_candidates").insert({ household_id: hid, dedupe_key: url, source_url: url, x_post_id: "990000001", title: "t", status: "pending", job_state: "review", reasons: [], last_good: { evidence: stored } as never, draft: {} as never }).select("id,x_post_id,source_url,last_good").single()).data!;
     const ex = await loadExistingOpportunities(admin as unknown as Db, hid, { basisAt: "2026-11-25T00:00:00Z", candidateId: cand.id, mode: "mock" });
-    expect(ex.map((e) => e.id)).toContain(lotBefore);
-    expect(ex.map((e) => e.id)).not.toContain(lotAfter);
+    expect(ex.ok).toBe(true);
+    expect(ex.items.map((e) => e.id)).toContain(lotBefore);
+    expect(ex.items.map((e) => e.id)).not.toContain(lotAfter);
     const seen: string[][] = [];
     const judge: IdentityJudge = async (i) => (seen.push(i.candidates.map((c) => c.target.id)), { relation: "same", targetId: lotBefore, action: "link_existing", why: "同じ店舗・同じ商品・同じ締切", judgments: [{ targetId: lotBefore, relation: "same", why: "w", cites: [{ side: "existing", field: "store", value: "駅前店" }], diffs: [] }], costJpy: 0 });
     const lotteriesBefore = (await admin.from("lotteries").select("id,updated_at").eq("household_id", hid)).data;
@@ -63,5 +64,41 @@ describe.skipIf(!dbTestsEnabled)("Phase 3: 登録案の同一性（既存の抽�
     if (seen.length) expect(seen.flat()).not.toContain(lotAfter);
     expect((await admin.from("lotteries").select("id,updated_at").eq("household_id", hid)).data).toEqual(lotteriesBefore);
     expect((await admin.from("collection_candidates").select("status,lottery_id").eq("id", cand.id).single()).data).toMatchObject({ status: "pending", lottery_id: null });
+    expect(judged.length).toBeGreaterThan(0);
+  });
+
+  it("④ PILOT_READINESS: 照合の相手を読めないときは未照合（独立にしない）・完了に数えない。次の実行では調査をやり直さず照合だけをやり直す", async () => {
+    const url = `${URL_BASE}/2`;
+    const stored = buildEvidence({ url, kind: "x_post", post: { text: "【架空ホビー駅前店】拡張パック 架空の名前 抽選販売 応募期間 11月30日23:59まで", links: [] } }, "2026-11-25T00:00:00Z");
+    const cand = (await u1.from("collection_candidates").insert({ household_id: hid, dedupe_key: url, source_url: url, x_post_id: "990000002", title: "t", status: "pending", job_state: "review", reasons: [], last_good: { evidence: stored } as never, draft: {} as never }).select("id,x_post_id,source_url,last_good").single()).data!;
+    // 抽選の表だけ読み取りに失敗させる（他は実DB）
+    const broken = new Proxy(admin as object, { get: (t, p) => (p === "from" ? (n: string) => (n === "lotteries" ? { select: () => { const q: Record<string, unknown> = {}; for (const k of ["eq", "lte", "gte", "order"]) q[k] = () => q; q.range = async () => ({ data: null, error: { message: "simulated" } }); return q; } } : (t as { from: (x: string) => unknown }).from(n)) : (t as Record<string | symbol, unknown>)[p]) });
+    let judgeCalls = 0;
+    const judge: IdentityJudge = async () => (judgeCalls++, { relation: "independent", targetId: null, action: "create_new", why: "w", judgments: [], costJpy: 0 });
+    let agentCalls = 0;
+    const base = mockDeps();
+    const countingAgent = (async (i: never) => (agentCalls++, (base.agent as (x: never) => unknown)(i))) as typeof base.agent;
+    const deps = { ...base, agent: countingAgent, identity: { judge, model: "mock" }, now: () => new Date("2026-11-25T00:00:00Z") };
+    const r1 = await generateProposalsForCandidate({ db: broken as unknown as Db, householdId: hid, candidate: cand as never, deps, env: ON });
+    expect(r1.ok).toBe(true);
+    if (!r1.ok) return;
+    const rows1 = ((await admin.from("registration_proposals").select("item_no,fields").eq("candidate_id", cand.id).is("superseded_at", null)).data ?? []) as { item_no: number; fields: Record<string, { value?: string; identity?: { pending?: string; relation: string } }> }[];
+    const pend = rows1.filter((x) => x.fields._identity?.identity?.pending);
+    expect(pend.length).toBeGreaterThan(0);
+    for (const x of pend) expect(x.fields._identity).toMatchObject({ value: "未照合", identity: { pending: "load_failed", relation: "unknown" } });
+    expect(judgeCalls).toBe(0); // 相手が不完全なのでAIに判断させない（「相手なし＝独立」にしない）
+    for (const x of pend) {
+      expect(r1.processedItems).not.toContain(x.item_no);
+      expect(r1.pendingItems).toContain(x.item_no);
+    }
+    // 2回目（正常なDB）: 調査はやり直さず、照合だけ
+    const agentBefore = agentCalls;
+    const r2 = await generateProposalsForCandidate({ db: admin as unknown as Db, householdId: hid, candidate: cand as never, deps: { ...deps, skipItems: new Set(r1.processedItems ?? []) }, env: ON });
+    expect(r2.ok).toBe(true);
+    if (!r2.ok) return;
+    expect(agentCalls).toBe(agentBefore);
+    const rows2 = ((await admin.from("registration_proposals").select("item_no,fields").eq("candidate_id", cand.id).is("superseded_at", null)).data ?? []) as typeof rows1;
+    for (const x of rows2.filter((y) => pend.some((z) => z.item_no === y.item_no))) expect(x.fields._identity?.identity?.pending).toBeUndefined();
+    for (const x of pend) expect(r2.processedItems).toContain(x.item_no);
   });
 });

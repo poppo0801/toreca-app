@@ -9,7 +9,7 @@
  */
 import { closeSync, existsSync, openSync, readFileSync, unlinkSync, writeSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { CallBudget } from "@/lib/judgment/call-budget";
+import { CallBudget, CaseBudget } from "@/lib/judgment/call-budget";
 import { CANDIDATE_CAP_PER_CASE_JPY, type JudgmentRealGate } from "@/lib/judgment/real-gate";
 import { preflightRun, type PreflightResult } from "@/lib/judgment/xsource/cost-preflight";
 import { makeAnthropicRegistrationJudge, makeAnthropicResearchAgent, OUTPUT_MAX_TOKENS, type AiDiagnostic } from "@/lib/judgment/xsource/research-ai";
@@ -191,6 +191,8 @@ export async function runRealProposals(o: RealRunOptions): Promise<RealRunSummar
       const diagBefore = { ...base.diagnostics };
       if (o.liveFetch) await prefetchSourcePage({ db: o.db, householdId: o.householdId, candidate: c, fetchPage: o.liveFetch, ...(o.now ? { now: o.now } : {}) }); // 本番シャドーと同じ事前取得・保存（共通の前処理）
       // AUTONOMY_RESTORATION: 1回の実行の時間枠（researchWindowMs）を与えたときは、本番シャドーと同じく、間に合わない項目を次の実行で続ける（再開。上限 8回）
+      // PILOT_READINESS §2-4: 1候補の上限は、本番と同じく候補全体で、再開をまたいで合算する（以前は項目・再開ごとに上限を与え、¥36.30 等になっていた）
+      const candBudget = new CaseBudget(budget, ticket.perCaseCapJpy);
       const runOnce = (skip?: ReadonlySet<number>) => generateProposalsForCandidate({
         db: o.db,
         householdId: o.householdId,
@@ -199,7 +201,7 @@ export async function runRealProposals(o: RealRunOptions): Promise<RealRunSummar
         deps: (() => {
           const dd = o.depsFor?.(c);
           // 共通の組み立て（pipeline.ts）。本番シャドーと同じ形の依存を作る
-          return assembleGenerateDeps({ agent, judge, ticket, budget, limits, ...(o.researchWindowMs !== undefined ? { runDeadlineMs: Date.now() + o.researchWindowMs } : {}), ...(skip?.size ? { skipItems: skip } : {}), perItemCapJpy: ticket.perCaseCapJpy, ...(identity ? { identity } : {}), ...(escalation ? { escalation, modelId: `${ticket.model}+adaptive:${escalation.model}` } : o.judgeModel && o.judgeModel !== ticket.model ? { modelId: `${ticket.model}+judge:${o.judgeModel}` } : {}), tools: { ...(searchTool ? { search: searchTool } : {}), ...(o.liveFetch ? { liveFetch: o.liveFetch } : {}), ...(visionHandle && dd?.vision !== false ? { vision: visionHandle.vision } : {}) }, ...(dd?.learn !== undefined ? { learn: dd.learn } : {}), now: o.now ?? basisClock(c, () => new Date()), shouldStop: () => !!fatal || !!o.shouldStop?.() });
+          return assembleGenerateDeps({ agent, judge, ticket, budget: candBudget, limits, ...(o.researchWindowMs !== undefined ? { runDeadlineMs: Date.now() + o.researchWindowMs } : {}), ...(skip?.size ? { skipItems: skip } : {}), perItemCapJpy: ticket.perCaseCapJpy, ...(identity ? { identity } : {}), ...(escalation ? { escalation, modelId: `${ticket.model}+adaptive:${escalation.model}` } : o.judgeModel && o.judgeModel !== ticket.model ? { modelId: `${ticket.model}+judge:${o.judgeModel}` } : {}), tools: { ...(searchTool ? { search: searchTool } : {}), ...(o.liveFetch ? { liveFetch: o.liveFetch } : {}), ...(visionHandle && dd?.vision !== false ? { vision: visionHandle.vision } : {}) }, ...(dd?.learn !== undefined ? { learn: dd.learn } : {}), now: o.now ?? basisClock(c, () => new Date()), shouldStop: () => !!fatal || !!o.shouldStop?.() });
         })(),
       });
       let r = await runOnce();
