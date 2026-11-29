@@ -206,3 +206,13 @@ describe("Stage 6C: 応募条件の違い（系列の手動条件は書き換え
     expect(conditionDiff([], [])).toBeNull();
   });
 });
+
+describe("LIVE_ERROR_ROOT_CAUSE: 店舗が未確定の告知と、通販・店舗選択式の登録済みの抽選", () => {
+  it("同じ系列・同じ商品・同じ締切なら、別の抽選とせず重複の可能性（要確認）にする", async () => {
+    const { storeRelation } = await import("@/lib/lottery-match");
+    expect(storeRelation({ cls: "unconfirmed", id: null }, { cls: "online", id: "x" })).toBe("weak");
+    expect(storeRelation({ cls: "select", id: null }, { cls: "unconfirmed", id: null })).toBe("weak");
+    expect(storeRelation({ cls: "online", id: null }, { cls: "select", id: null })).toBeNull(); // 通販と店舗選択式は従来どおり別
+    expect(storeRelation({ cls: "fixed", id: "a" }, { cls: "fixed", id: "b" })).toBeNull();
+  });
+});

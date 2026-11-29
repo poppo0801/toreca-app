@@ -106,6 +106,19 @@ describe.skipIf(!dbTestsEnabled)("Stage 4C 追加: 確認待ち候補の再評�
     expect(JSON.stringify((await u1.from("collection_candidates").select("id,status,job_state,reasons,draft").like("dedupe_key", "https://r.example.invalid/%").order("id")).data)).toBe(beforeRows);
   });
 
+  it("LIVE_ERROR_ROOT_CAUSE: 設定の自動登録が OFF なら、再評価でも登録しない（候補は確認待ちのまま）", async () => {
+    await u1.from("collection_settings").update({ auto_register: false }).eq("household_id", hid);
+    try {
+      const id = (await cand("rematch")).id;
+      const r = (await runReevaluation(deps(), { execute: true, aiMax: 0, ids: [id] })) as ReevalReport;
+      expect(r.counts.registered ?? 0).toBe(0);
+      expect(r.counts.registered_caution ?? 0).toBe(0);
+      expect(await cand("rematch")).toMatchObject({ status: "pending", job_state: "review", lottery_id: null });
+    } finally {
+      await u1.from("collection_settings").update({ auto_register: true }).eq("household_id", hid);
+    }
+  });
+
   it("実行: 受付終了は除外（候補は残る）、新しい照合で特定できた候補はAIなしで自動登録。既存の抽選・応募・当落は変更されない", async () => {
     const snap0 = await snapshot();
     aiCalls = 0;

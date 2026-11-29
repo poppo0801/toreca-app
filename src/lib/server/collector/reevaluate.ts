@@ -98,6 +98,7 @@ export async function runReevaluation(deps: CollectDeps, opts: ReevalOptions): P
   const { data: settings } = await db.from("collection_settings").select("*").eq("household_id", householdId).maybeSingle();
   if (!settings) return { ok: false, message: "自動収集の設定がありません" };
   const cond = conditionsFromRow(settings as unknown as Record<string, unknown>);
+  const autoRegisterOff = (settings as { auto_register?: boolean }).auto_register === false;
   let data = await loadAppData(db, householdId);
   const list = await loadReview(db, householdId, opts.ids);
   const before = list.length;
@@ -140,6 +141,12 @@ export async function runReevaluation(deps: CollectDeps, opts: ReevalOptions): P
       if (j.action === "requeue") {
         if (allowRequeue) requeue.push({ c, j });
         else note(c, j, "review");
+        continue;
+      }
+      // LIVE_ERROR_ROOT_CAUSE: 設定の「自動登録」が OFF なら、再評価でも新規の登録はしない（確認待ちに留める）。
+      // 以前はこの経路だけ設定を見ずに登録しており、自動登録を止めても旧方式の登録が続いた
+      if (j.action === "register" && autoRegisterOff) {
+        note(c, j, "review");
         continue;
       }
       if (!opts.execute) {
