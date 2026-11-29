@@ -42,7 +42,7 @@ export function researchLimits(o: { search?: boolean; searchReserveJpy?: number;
  * 1回の実行の時間の扱い（項目ごとの締切・次の項目を始めてよいか）。runDeadlineMs（1回の実行を安全に終えるべき時刻）があれば、
  * 判断の時間を残して項目の調査を打ち切り、足りなければ項目を始めない（次の実行で再開）。無ければ（隔離評価）項目ごとの外枠だけ
  */
-export function itemTiming(runDeadlineMs: number | undefined, clock: () => number = Date.now): { canStartItem: () => boolean; itemDeadline: () => number } {
+export function itemTiming(runDeadlineMs: number | undefined, clock: () => number = Date.now): { canStartItem: () => boolean; itemDeadline: () => number; timeLeftMs: () => number } {
   let started = 0;
   return {
     // 1回の実行で最初の項目は、判断の時間さえ残れば始める（どの実行でも必ず前へ進む。再開を空回りさせない）。2件目以降は、調査と判断の両方の時間が残るときだけ
@@ -52,6 +52,8 @@ export function itemTiming(runDeadlineMs: number | undefined, clock: () => numbe
       return ok;
     },
     itemDeadline: () => (runDeadlineMs === undefined ? clock() + ITEM_RESEARCH_WINDOW_MS : Math.min(clock() + ITEM_RESEARCH_WINDOW_MS, runDeadlineMs - JUDGE_RESERVE_MS)),
+    /** 1回の実行の残り時間（照合など、調査より短い段の開始の判断に使う。項目の開始の数には数えない） */
+    timeLeftMs: () => (runDeadlineMs === undefined ? Number.POSITIVE_INFINITY : runDeadlineMs - clock()),
   };
 }
 
@@ -98,6 +100,7 @@ export function assembleGenerateDeps(a: {
     ...(a.researchDeadlineMs !== undefined && a.runDeadlineMs === undefined ? { researchDeadlineMs: a.researchDeadlineMs } : {}),
     canStartItem: timing.canStartItem,
     itemDeadline: timing.itemDeadline,
+    timeLeftMs: timing.timeLeftMs,
     ...(a.skipItems?.size ? { skipItems: a.skipItems } : {}),
     ticket: a.ticket,
     budget: a.budget,

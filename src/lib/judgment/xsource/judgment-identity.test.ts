@@ -170,3 +170,16 @@ describe("PILOT_READINESS §2: 未照合を独立にしない・結論の客観�
     expect(c).toMatchObject({ verified: false, needsHuman: true });
   });
 });
+
+describe("LIVE_SNAPSHOT_REVIEW: 照合の開始は、照合に要る時間で判断する（調査の開始の閾値・項目の数に影響しない）", () => {
+  it("timeLeftMs は残り時間を返すだけで、項目の開始の数を変えない", async () => {
+    const { itemTiming } = await import("@/lib/server/proposals/pipeline");
+    let t = 0;
+    const tm = itemTiming(200_000, () => t);
+    expect(tm.timeLeftMs()).toBe(200_000);
+    t = 120_000;
+    expect(tm.timeLeftMs()).toBe(80_000); // 調査の開始（105秒）には足りないが、照合（45秒）には足りる
+    expect(tm.canStartItem()).toBe(false); // 調査の項目は始めない（最初の項目でも判断の時間＋15秒＝90秒が要る）。照合は始められる
+    expect(itemTiming(undefined).timeLeftMs()).toBe(Number.POSITIVE_INFINITY);
+  });
+});

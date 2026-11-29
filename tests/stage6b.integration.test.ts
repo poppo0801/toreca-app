@@ -198,7 +198,7 @@ describe.skipIf(!dbTestsEnabled)("Stage 6B", () => {
         return { ...o, raw };
       },
     };
-    const add = (n: string) => sys.from("collection_candidates").insert({ household_id: hid, dedupe_key: `https://q6b-online.example.invalid/${n}`, source_url: `https://q6b-online.example.invalid/${n}`, title: n, status: "pending", job_state: "pending", reasons: ["解析待ち"], draft: { queued: { kind: "web_page", url: `https://q6b-online.example.invalid/${n}`, title: "【抽選】オンライン", context: "オンライン抽選 11/28まで", card: "架空オンライン商品6B 抽選受付 通販 応募締切あり", sourceName: "pokeso", attempts: 0 } } as never });
+    const add = (n: string) => sys.from("collection_candidates").insert({ household_id: hid, dedupe_key: `https://q6b-online.example.invalid/${n}`, source_url: `https://q6b-online.example.invalid/${n}`, title: n, status: "pending", job_state: "pending", reasons: ["解析待ち"], draft: { queued: { kind: "web_page", url: `https://q6b-online.example.invalid/${n}`, title: "【抽選】オンライン", context: "オンライン抽選 12/31まで", card: "架空オンライン商品6B 抽選受付 通販 応募締切あり", sourceName: "pokeso", attempts: 0 } } as never });
     const runAuto = async () => processQueue(deps({ extractor: online as never, fetchPage: async () => ({ ok: false, code: "robots", message: "robots" }) }), { settings: { auto_register: true }, cond: { ...DEFAULT_CONDITIONS, statusMode: "open_or_before" }, data: await loadAppData(sys, hid), aiLeft: 5, timeLeft: () => 50_000, perBatch: 4 });
     await add("o1");
     await runAuto();

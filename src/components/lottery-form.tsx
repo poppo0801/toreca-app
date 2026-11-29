@@ -263,6 +263,7 @@ export function LotteryFormDialog({
   prefill,
   candidateId,
   onSaved,
+  saveOverride,
 }: {
   open: boolean;
   onOpenChange: (v: boolean) => void;
@@ -274,6 +275,8 @@ export function LotteryFormDialog({
   candidateId?: string | null;
   /** 保存に成功したときに呼ばれる（新規登録なら作成した抽選のID） */
   onSaved?: (lotteryId: string | null) => void;
+  /** 新規登録の保存を差し替える（PILOT_READINESS／LIVE_SNAPSHOT_REVIEW: 人が確定する登録案は、保存の直前にサーバー側で版・候補・最新の抽選を確かめてから保存する） */
+  saveOverride?: (input: LotteryInput) => Promise<{ ok: true; createdIds?: string[] } | { ok: false; error: string }>;
 }) {
   const { data, actions, reload, profile } = useApp();
   const isEdit = lottery !== null;
@@ -690,7 +693,7 @@ export function LotteryFormDialog({
         return;
       }
     }
-    const res = await actions.saveLottery(lottery?.id ?? null, input);
+    const res = !lottery && saveOverride ? await saveOverride(input) : await actions.saveLottery(lottery?.id ?? null, input);
     savingRef.current = false;
     setSaving(false);
     if (res.ok) {
@@ -1054,7 +1057,7 @@ export function LotteryFormDialog({
                   <option value="fixed">店舗固定</option>
                   <option value="select_on_apply">応募時に店舗選択</option>
                   <option value="none">店舗指定なし</option>
-                  {!isEdit && <option value="bulk">店舗別に一括登録</option>}
+                  {!isEdit && !saveOverride && <option value="bulk">店舗別に一括登録</option>}
                 </select>
                 {/* 応募済みの抽選を店舗選択式に変更するとき: 既存の応募履歴は変更しない。応募店舗は、応募したプロフィールが詳細から入力する */}
                 {isEdit && lottery && v.storeMode === "select_on_apply" && lottery.storeMode !== "select_on_apply" && data.applications.some((a) => a.lotteryId === lottery.id && a.state === "applied") && (

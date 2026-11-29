@@ -60,6 +60,8 @@ export interface GenerateDeps {
   escalation?: { judge: RegistrationJudge; model: string; primaryModel?: string; auditRate?: number; /** 上位の判断の条件を広げる（隔離評価のみ） */ broad?: boolean; agent?: import("@/lib/judgment/xsource/research-loop").ResearchAgent };
   /** AUTONOMY_RESTORATION（再開可能な実行）: 以前の実行で完了した項目番号（この実行では調べない） */
   skipItems?: ReadonlySet<number>;
+  /** 1回の実行の残り時間（LIVE_SNAPSHOT_REVIEW: 照合の開始の判断。調査用の canStartItem は項目の数を数えるので使わない） */
+  timeLeftMs?: () => number;
   /** F1: 調査途中で中断した項目を、前回の続き（読んだページ・暫定の判断・残りの問い）から調べる（既定 true） */
   resumeCarry?: boolean;
   /** 同一性の判断（JUDGMENT_IDENTITY_EFFICIENCY §2）: 登録済みの抽選・他の候補の登録案と照合し、結果を登録案（fields._identity）に保存する。抽選には書かない */
@@ -183,6 +185,9 @@ export function storedRowInterrupted(r: { end_reason: string | null; decision: s
   if (!INTERRUPTED_ENDS.has(r.end_reason ?? "")) return false;
   return !(r.verified && (r.decision === "register" || r.decision === "exclude"));
 }
+
+/** 照合の1回に要る時間の目安（呼び出しの待ち時間は残り時間に合わせて縮める） */
+export const IDENTITY_MIN_MS = 45_000;
 
 /** 同じ候補の現行の登録案で、調査・判断は完了したが照合が未了（fields._identity.identity.pending）の行 */
 type RetryRow = { id: string; proposal_key: string; item_no: number; decision: string; fields: Record<string, unknown> | null; source_urls: string[] | null; pages: { url?: string }[] | null; cost_jpy: number | null };
@@ -417,6 +422,24 @@ export async function generateProposalsForCandidate(a: { db: Db; householdId: st
     const identityRetry = deps.identity && deps.skipItems !== undefined ? await loadIdentityPendingRows(a.db, a.householdId, a.candidate.id) : [];
     const retrySet = new Set(identityRetry.map((x) => x.item_no));
     const skipForRun = retrySet.size ? new Set([...(deps.skipItems ?? []), ...retrySet]) : deps.skipItems;
+    const identityPending = new Set<number>();
+    // 照合だけのやり直し（保存済みの登録案の行に照合の結果を付けた新しい版を作る。調査・判断の結果は変えない）。
+    // LIVE_SNAPSHOT_REVIEW: 調査の前に行う（短い段を先に終わらせる。以前は調査の後で、調査が時間を使い切ると照合だけが毎回残りえた）
+    const identityRetried: number[] = [];
+    if (deps.identity && identityRetry.length && a.persist !== false) {
+      const basisAt = stored?.fetchedAt ?? clock().toISOString();
+      const load = await loadExistingOpportunities(a.db, a.householdId, { basisAt, candidateId: a.candidate.id, mode: deps.mode, sameCandidateExcept: retrySet });
+      const postUrls = [a.candidate.source_url, a.candidate.x_post_id ? `https://x.com/i/status/${a.candidate.x_post_id}` : null].filter((u): u is string => !!u);
+      for (const row of identityRetry) {
+        const noTime = !!deps.timeLeftMs && deps.timeLeftMs() < IDENTITY_MIN_MS;
+        const others = load.items.filter((e) => e.id !== `p:${row.proposal_key}`);
+        const id = await judgeIdentity({ opportunity: opportunityFromRecord({ proposalKey: row.proposal_key, decision: row.decision, sourceUrls: row.source_urls ?? [], fields: (row.fields ?? {}) as never, pages: row.pages ?? [] }, postUrls), existing: others, existingComplete: load.ok, noTime, judge: deps.identity.judge, budget, ...(deps.mode === "real" ? {} : { reserveJpy: 0 }), basisAt, model: deps.identity.model, ...(deps.timeLeftMs && Number.isFinite(deps.timeLeftMs()) ? { timeoutMs: deps.timeLeftMs() - 5_000 } : {}) });
+        // 登録案の行は追記だけ（更新は置き換えの印だけ）。照合の結果を付けた新しい版を、既存の置き換えの関数（1つのトランザクション）で作る。調査・判断の内容は同じ
+        const ok = await replaceWithIdentity(a.db, row.id, identityField(id), id.costJpy);
+        if (!ok || id.pending) identityPending.add(row.item_no);
+        else identityRetried.push(row.item_no);
+      }
+    }
     const run = await runXPostReplay({
       post,
       agent: deps.agent,
@@ -439,43 +462,24 @@ export async function generateProposalsForCandidate(a: { db: Db; householdId: st
     const records = toProposalRecords({ candidateId: a.candidate.id, post, run, mode: deps.mode, modelId: deps.modelId, fetchedAt: stored?.fetchedAt ?? null, protectedFor, correctionSkipped });
     // 同一性（§2）: 機会の抽出（上の調査・判断）とは別の段で、登録済みの抽選・他の候補・同じ候補の他の項目と照合する。照合先・根拠・差・予定の操作を登録案に保存する（抽選は変えない）
     // PILOT_READINESS §2: 相手を全て読めない・時間/予算が無い・AIの失敗は「未照合」（独立にしない）。未照合の項目は完了に数えず、次の実行で照合だけをやり直す
-    const identityPending = new Set<number>();
-    let identityCtx: { existing: ExistingOpportunity[]; complete: boolean; basisAt: string; postUrls: string[] } | null = null;
     if (deps.identity) {
       const basisAt = stored?.fetchedAt ?? clock().toISOString();
       const load = await loadExistingOpportunities(a.db, a.householdId, { basisAt, candidateId: a.candidate.id, mode: deps.mode, sameCandidateExcept: new Set([...records.map((x) => x.itemNo), ...retrySet]) });
       const postUrls = [a.candidate.source_url, a.candidate.x_post_id ? `https://x.com/i/status/${a.candidate.x_post_id}` : null].filter((u): u is string => !!u);
-      identityCtx = { existing: load.items, complete: load.ok, basisAt, postUrls };
       for (const [i, r] of records.entries()) {
         const res = run.results.find((x) => x.plan.itemNo === r.itemNo)?.result;
         if (r.decision === "none" || !res || isInterrupted(res)) continue; // 未完了の項目は照合しない（続きを調べてから）
         const siblings: ExistingOpportunity[] = records.slice(0, i).filter((x) => x.decision === "register" || x.decision === "tentative").map((x) => recordAsExisting(x, basisAt));
-        // 1回の実行の時間枠に照合の呼び出しが収まらないときは呼ばない（未照合。次の実行で照合だけをやり直す）
-        const noTime = !!deps.canStartItem && !deps.canStartItem();
-        const id = await judgeIdentity({ opportunity: opportunityFromRecord(r, postUrls, res.evidence.find((e) => e.kind === "seed")?.text), existing: [...load.items, ...siblings], existingComplete: load.ok, noTime, judge: deps.identity.judge, budget, ...(deps.mode === "real" ? {} : { reserveJpy: 0 }), basisAt, model: deps.identity.model }); // モック・再生は費用0（予約しない）
+        // 1回の実行の時間枠に照合の呼び出しが収まらないときは呼ばない（未照合。次の実行で照合だけをやり直す）。
+        // LIVE_SNAPSHOT_REVIEW: 以前は調査の開始の閾値（105秒）で判断し、本番で照合の半数が未照合になっていた。照合に要る時間（約45秒）で判断する
+        const noTime = !!deps.timeLeftMs && deps.timeLeftMs() < IDENTITY_MIN_MS;
+        const id = await judgeIdentity({ opportunity: opportunityFromRecord(r, postUrls, res.evidence.find((e) => e.kind === "seed")?.text), existing: [...load.items, ...siblings], existingComplete: load.ok, noTime, judge: deps.identity.judge, budget, ...(deps.mode === "real" ? {} : { reserveJpy: 0 }), basisAt, model: deps.identity.model, ...(deps.timeLeftMs && Number.isFinite(deps.timeLeftMs()) ? { timeoutMs: deps.timeLeftMs() - 5_000 } : {}) }); // モック・再生は費用0（予約しない）
         attachIdentity(r, id);
         if (id.pending) identityPending.add(r.itemNo);
         if (id.costJpy) r.costJpy = Math.round(((r.costJpy ?? 0) + id.costJpy) * 10_000) / 10_000; // 照合の費用も、その登録案の費用に含める（保存した費用の合計＝実行の計上）
       }
     }
     const save = a.persist === false ? { inserted: 0, unchanged: 0, superseded: 0, failed: 0 } : await saveProposals(a.db, a.householdId, records);
-    // 照合だけのやり直し（保存済みの登録案の行の fields._identity を更新する。調査・判断の結果は変えない）
-    const identityRetried: number[] = [];
-    if (deps.identity && identityRetry.length && a.persist !== false) {
-      const basisAt = identityCtx?.basisAt ?? stored?.fetchedAt ?? clock().toISOString();
-      const load = identityCtx ? { ok: identityCtx.complete, items: identityCtx.existing } : await loadExistingOpportunities(a.db, a.householdId, { basisAt, candidateId: a.candidate.id, mode: deps.mode, sameCandidateExcept: retrySet });
-      const postUrls = identityCtx?.postUrls ?? [a.candidate.source_url].filter((u): u is string => !!u);
-      const fresh = records.filter((x) => x.decision === "register" || x.decision === "tentative").map((x) => recordAsExisting(x, basisAt));
-      for (const row of identityRetry) {
-        const noTime = !!deps.canStartItem && !deps.canStartItem();
-        const others = [...load.items, ...fresh].filter((e) => e.id !== `p:${row.proposal_key}`);
-        const id = await judgeIdentity({ opportunity: opportunityFromRecord({ proposalKey: row.proposal_key, decision: row.decision, sourceUrls: row.source_urls ?? [], fields: (row.fields ?? {}) as never, pages: row.pages ?? [] }, postUrls), existing: others, existingComplete: load.ok, noTime, judge: deps.identity.judge, budget, ...(deps.mode === "real" ? {} : { reserveJpy: 0 }), basisAt, model: deps.identity.model });
-        // 登録案の行は追記だけ（更新は置き換えの印だけ）。照合の結果を付けた新しい版を、既存の置き換えの関数（1つのトランザクション）で作る。調査・判断の内容は同じ
-        const ok = await replaceWithIdentity(a.db, row.id, identityField(id), id.costJpy);
-        if (!ok || id.pending) identityPending.add(row.item_no);
-        else identityRetried.push(row.item_no);
-      }
-    }
     if (save.failed > 0 && save.inserted === 0 && save.unchanged === 0) return { ok: false, reason: "save_failed" };
     // 取得した全文と、取得網羅性の計測を保存する（失敗しても登録案は失わない。失敗は件数で返す）
     const storage: { documents: { saved: number; existing: number; failed: number }; stats: { saved: number; failed: number }; experiences?: { saved: number; hinted: number }; images?: ImageAnalysisResult["counts"] } = { documents: { saved: 0, existing: 0, failed: 0 }, stats: { saved: 0, failed: 0 } };

@@ -278,11 +278,12 @@ test("人が確定する登録案: 既存と同じなら結び付け（確認つ
   await card1.getByTestId("proposal-confirm").scrollIntoViewIfNeeded();
   await page.screenshot({ path: "test-results/pilot-confirm-390.png" });
   await card1.getByTestId("proposal-confirm-link").click();
-  // 結び付けると候補は処理済みになり、一覧・詳細から外れる（画面の更新）。結果はDBで確かめる
-  await expect.poll(async () => (await a.from("collection_candidates").select("status").eq("id", candidateId).single()).data?.status, { timeout: 15_000 }).toBe("duplicate");
+  // LIVE_SNAPSHOT_REVIEW: この投稿には機会が2件ある。1件を結び付けても候補は処理済みにせず（もう1件の機会を隠さない）、確定の記録は項目ごとに残る
+  await expect(card1.getByTestId("proposal-confirm-msg")).toContainText("既存の抽選に結び付けました");
+  await expect.poll(async () => ((await a.from("registration_proposal_reviews").select("note").eq("proposal_key", "aa11bb22cc33dd44ee55ff66")).data ?? []).map((x) => x.note).join(), { timeout: 15_000 }).toContain("既存に結び付け");
   const after = (await a.from("lotteries").select("source_urls").eq("id", lot).single()).data!;
   expect(after.source_urls).toContain(evidence.url);
-  expect((await a.from("collection_candidates").select("status,lottery_id").eq("id", candidateId).single()).data).toMatchObject({ status: "duplicate", lottery_id: lot });
+  expect((await a.from("collection_candidates").select("status,lottery_id").eq("id", candidateId).single()).data).toMatchObject({ status: "pending", lottery_id: null });
   expect((await counts(a, hid)).lotteries).toBe(1); // 新しい抽選は作られない
   const w = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   expect(w).toBeLessThanOrEqual(1);

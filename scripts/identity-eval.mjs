@@ -33,6 +33,7 @@ const r = spawnSync("npx", ["vitest", "run", "--silent=false", "src/lib/server/p
     IDENTITY_RUN: run,
     IDENTITY_DRY: dry ? "1" : "",
     IDENTITY_CASES: arg("cases") ?? "",
+    IDENTITY_CASES_FILE: arg("cases-file") ?? "",
     IDENTITY_EFFORT: arg("effort") ?? "",
     IDENTITY_THINKING: arg("thinking") ?? "",
     IDENTITY_MODEL: arg("model") ?? "",

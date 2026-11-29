@@ -137,6 +137,8 @@ describe.skipIf(env.JUDGMENT_INTENSIVE !== "1" || !["prepare", "run"].includes(M
       lockPath: `${DIR}/runs/.intensive.lock`,
       onEvent,
       ...(env.INTENSIVE_IDENTITY === "off" ? { identity: false } : {}),
+      // LIVE_SNAPSHOT_REVIEW: 基準時刻を「いま」にする（現在の状態の再評価。既定は収集時刻）
+      ...(env.INTENSIVE_BASIS === "now" ? { now: () => new Date() } : {}),
       afterCandidate: async ({ candidate, ok, costJpy, reason, records, ms, diagnostics }) => {
         const s = caseOf.get(candidate.id)!;
         appendFileSync(journal, JSON.stringify({ run, judgeMode, upper: upperKind, agentModel: gate.model, effort, thinking, profile: relaxed ? "relaxed" : "production", pageView: env.PAGE_VIEW_MODE || "default", maxSearches: relaxed ? RELAXED_LIMITS.maxSearches : Number(env.INTENSIVE_MAX_SEARCHES) || 1, at: new Date().toISOString(), caseId: s.caseId, set: s.set, ok, reason: reason ?? null, costJpy, ms, diagnostics, records: (records ?? []).map((r) => ({ itemNo: r.itemNo, itemLabel: r.itemLabel, decision: r.decision, verified: r.verified, heldReasons: r.heldReasons, fields: r.fields, applyUnit: r.applyUnit, applyUnitBasis: r.applyUnitBasis, judgeTrail: r.judgeTrail ?? null, modelId: r.modelId, promptVersion: r.promptVersion, costJpy: r.costJpy, turns: r.turns, stopReason: r.stopReason, endReason: r.endReason, urlStatus: r.urlStatus, pages: r.pages, unknowns: r.unknowns, inputHash: r.inputHash })) }) + "\n");

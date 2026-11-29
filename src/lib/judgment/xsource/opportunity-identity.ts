@@ -162,7 +162,7 @@ export interface IdentityResult extends IdentityDecision {
   pending?: "load_failed" | "no_time" | "budget" | "judge_failed" | "no_judge";
 }
 
-export type IdentityJudge = (input: { opportunity: NewOpportunity; candidates: IdentityCandidate[]; basisAt: string; budgetJpy?: number }) => Promise<(IdentityDecision & { costJpy: number | null }) | null>;
+export type IdentityJudge = (input: { opportunity: NewOpportunity; candidates: IdentityCandidate[]; basisAt: string; budgetJpy?: number; /** 呼び出しの待ち時間の上限（1回の実行の残り時間に合わせる） */ timeoutMs?: number }) => Promise<(IdentityDecision & { costJpy: number | null }) | null>;
 
 export const IDENTITY_SYSTEM = `あなたは、トレーディングカードの抽選の情報を整理する担当です。新しく見つかった1つの応募機会が、すでに登録されている抽選（または別の候補の登録案）と同じものかを判断します。
 目的は、**同じ抽選の二重登録を防ぎ、しかも別の応募機会を誤って統合して消さないこと**です。どちらの誤りも利用者の損失です。
@@ -247,7 +247,7 @@ export function makeAnthropicIdentityJudge(client: Pick<Anthropic, "messages">, 
     try {
       res = await client.messages.create(
         { model, max_tokens: max(think), system: IDENTITY_SYSTEM, messages: [{ role: "user", content: `${renderIdentityInput(input)}\n\n候補ごとの関係と全体の結論を提出してください。${thinkingNote(think, IDENTITY_TOOL)}` }], output_config: { effort }, tools: [{ name: IDENTITY_TOOL, description: "同一性の判断を提出する", input_schema: IDENTITY_SCHEMA as unknown as Anthropic.Tool["input_schema"] }], ...thinkingParams(think, IDENTITY_TOOL) } as Anthropic.MessageCreateParamsNonStreaming,
-        { timeout: think ? 120_000 : 60_000, maxRetries: 0 },
+        { timeout: Math.max(10_000, Math.min(think ? 120_000 : 60_000, input.timeoutMs ?? Number.POSITIVE_INFINITY)), maxRetries: 0 },
       );
     } catch (e) {
       o.onDiagnostic?.({ role: "judge", reason: `identity:${apiReason(e)}` });
@@ -307,7 +307,7 @@ export function verifyIdentity(d: IdentityDecision, o: NewOpportunity, cands: re
 }
 
 /** 1つの応募機会の同一性の判断（検索→AI→検証）。候補が無ければAIを呼ばない（費用0・independent）。予算が無ければ unknown（人の確認） */
-export async function judgeIdentity(a: { opportunity: NewOpportunity; existing: readonly ExistingOpportunity[]; /** 照合の相手を全て読めたか（false なら未照合。部分の結果で「相手なし」にしない） */ existingComplete?: boolean; /** 時間が足りず呼ばない（未照合） */ noTime?: boolean; judge?: IdentityJudge; budget?: CallBudget; reserveJpy?: number; basisAt: string; model?: string | null; max?: number }): Promise<IdentityResult> {
+export async function judgeIdentity(a: { opportunity: NewOpportunity; existing: readonly ExistingOpportunity[]; /** 照合の相手を全て読めたか（false なら未照合。部分の結果で「相手なし」にしない） */ existingComplete?: boolean; /** 時間が足りず呼ばない（未照合） */ noTime?: boolean; judge?: IdentityJudge; budget?: CallBudget; reserveJpy?: number; basisAt: string; model?: string | null; max?: number; timeoutMs?: number }): Promise<IdentityResult> {
   const cands = retrieveIdentityCandidates(a.opportunity, a.existing, { max: a.max ?? 8 });
   const view = cands.map((c) => ({ id: c.target.id, kind: c.target.kind, signals: c.signals, score: c.score }));
   const base = { retrieved: cands.length, candidates: view, model: a.model ?? null };
@@ -316,7 +316,7 @@ export async function judgeIdentity(a: { opportunity: NewOpportunity; existing: 
   if (!cands.length) return { ...base, relation: "independent", targetId: null, action: "create_new", why: "比べる相手が見つからない（登録済みの抽選・他の候補に、店舗・商品・URLの手がかりが重なるものが無い）", judgments: [], verified: true, issues: [], needsHuman: false, costJpy: 0 };
   if (a.noTime) return pending("no_time", "実行の時間枠に照合が収まらないため未照合（次の実行で照合だけをやり直す）");
   if (!a.judge) return pending("no_judge", "同一性の判断（AI）が使えないため未照合");
-  const input = { opportunity: a.opportunity, candidates: cands, basisAt: a.basisAt, ...(a.budget ? { budgetJpy: a.budget.remainingJpy } : {}) };
+  const input = { opportunity: a.opportunity, candidates: cands, basisAt: a.basisAt, ...(a.budget ? { budgetJpy: a.budget.remainingJpy } : {}), ...(a.timeoutMs ? { timeoutMs: a.timeoutMs } : {}) };
   const worst = (a.judge as { worstCostJpy?: (i: typeof input) => number }).worstCostJpy?.(input);
   const s = a.budget?.start("identity_judge", Math.max(a.reserveJpy ?? 0.3, worst ?? 0));
   if (s && !s.ok) return pending("budget", "予算の都合で未照合（次の実行で照合だけをやり直す）", [`budget_${s.reason}`]);
