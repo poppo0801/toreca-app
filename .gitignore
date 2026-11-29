@@ -64,3 +64,4 @@ eval/intensive/*.local.md
 eval/intensive/runs/
 eval/identity/*.local.json
 eval/identity/runs/
+eval/live/

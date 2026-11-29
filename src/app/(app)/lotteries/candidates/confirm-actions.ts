@@ -1,9 +1,10 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { currentHouseholdId, loadAppData, type Db } from "@/lib/server/lottery-service";
+import { currentHouseholdId, loadAppData, saveLottery, type Db } from "@/lib/server/lottery-service";
+import type { LotteryInput } from "@/lib/lottery-input";
 import { appendSourceUrl } from "@/lib/server/collector/run";
-import { checkConfirmable, draftFromProposal, linkProposalToLottery, proposalConfirmEnabled, recordConfirmation, type ConfirmCheck } from "@/lib/server/proposals/confirm";
+import { checkConfirmable, draftFromProposal, linkProposalToLottery, proposalConfirmEnabled, saveProposalLottery, type ConfirmCheck } from "@/lib/server/proposals/confirm";
 import type { LotteryDraft } from "@/lib/lottery-match";
 import { createClient } from "@/lib/supabase/server";
 
@@ -42,21 +43,36 @@ export async function linkProposalAction(input: { proposalId: string; version: n
   if (!proposalConfirmEnabled()) return { ok: false, error: "この機能は有効になっていません" };
   const c = await ctx();
   if (!c) return { ok: false, error: "ログインが必要です" };
-  const r = await linkProposalToLottery(c.db, c.householdId, { proposalId: String(input.proposalId), version: Number(input.version), lotteryId: String(input.lotteryId), ack: !!input.ack, appendSource: appendSourceUrl });
+  const r = await linkProposalToLottery(c.db, c.householdId, { proposalId: String(input.proposalId), version: Number(input.version), lotteryId: String(input.lotteryId), ack: !!input.ack, actor: c.userId, appendSource: appendSourceUrl });
   if (!r.ok) return r;
   revalidatePath("/lotteries/candidates");
   return { ok: true };
 }
 
-export async function recordCreatedAction(input: { proposalId: string; version: number; lotteryId: string }): Promise<R> {
+/**
+ * 新規に登録（登録フォームの保存の差し替え・LIVE_SNAPSHOT_REVIEW §4-②）。保存の直前に、サーバー側で版・候補・照合・最新の抽選との重複を確かめる。
+ * 保存は既存の saveLottery（候補の確認・登録と同じ扱い: 応募の記録は作らない・要チェックにしない）
+ */
+export async function saveProposalLotteryAction(input: { proposalId: string; version: number; input: LotteryInput; ack?: boolean }): Promise<{ ok: true; createdIds: string[] } | { ok: false; error: string }> {
   if (!proposalConfirmEnabled()) return { ok: false, error: "この機能は有効になっていません" };
   const c = await ctx();
   if (!c) return { ok: false, error: "ログインが必要です" };
-  const r = (await (c.db as unknown as { from: (n: string) => any }).from("registration_proposals").select("id,proposal_key,candidate_id").eq("household_id", c.householdId).eq("id", String(input.proposalId)).maybeSingle()) as { data: { id: string; proposal_key: string; candidate_id: string } | null }; // eslint-disable-line @typescript-eslint/no-explicit-any
-  if (!r.data) return { ok: false, error: "登録案が見つかりません" };
-  const cand = (await (c.db as unknown as { from: (n: string) => any }).from("collection_candidates").select("lottery_id").eq("id", r.data.candidate_id).maybeSingle()) as { data: { lottery_id: string | null } | null }; // eslint-disable-line @typescript-eslint/no-explicit-any
-  if (cand.data?.lottery_id !== String(input.lotteryId)) return { ok: false, error: "登録した抽選と候補の結び付きを確認できません" };
-  await recordConfirmation(c.db, c.householdId, r.data, "created", String(input.lotteryId));
+  const r = await saveProposalLottery(c.db, c.householdId, {
+    proposalId: String(input.proposalId),
+    version: Number(input.version),
+    input: input.input,
+    ack: !!input.ack,
+    actor: c.userId,
+    loadData: (db, hid) => loadAppData(db, hid),
+    save: async (db, hid, li, actor) => {
+      void actor; // 排他の印にだけ使う（利用者のID。プロフィールIDではないので、抽選の更新者には入れない）
+      const saved = await saveLottery(db, hid, null, { ...li, isManaged: false, applications: [] }, null);
+      if (!saved.ok) return { ok: false, error: saved.error };
+      await db.from("lotteries").update({ source_kind: "auto", is_new: true, registration_path: "auto_confirmed", confirmed_at: new Date().toISOString() }).eq("id", saved.value.id);
+      return { ok: true, id: saved.value.id };
+    },
+  });
+  if (!r.ok) return { ok: false, error: r.error };
   revalidatePath("/lotteries/candidates");
-  return { ok: true };
+  return { ok: true, createdIds: [r.id] };
 }

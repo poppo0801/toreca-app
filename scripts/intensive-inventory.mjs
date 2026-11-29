@@ -110,7 +110,10 @@ if (EXPORT) {
   // EVIDENCE_UTILIZATION: --suffix=<名前> で別のファイルへ（既存の評価の入力を上書きしない）、--since=<ISO> で指定時刻以降に作られた候補だけ（新しい未見の案件）
   const suffix = process.argv.find((a) => a.startsWith("--suffix="))?.slice(9);
   const sinceOpt = process.argv.find((a) => a.startsWith("--since="))?.slice(8);
-  const pickRows = sinceOpt ? rows.filter((r) => String(r.createdAt) >= sinceOpt) : rows;
+  // LIVE_SNAPSHOT_REVIEW: --ids-file=<JSON配列のファイル> で指定した候補だけ（実地検証の対象を固定）
+  const idsFile = process.argv.find((a) => a.startsWith("--ids-file="))?.slice(11);
+  const idSet = idsFile ? new Set(JSON.parse((await import("node:fs")).readFileSync(idsFile, "utf8"))) : null;
+  const pickRows = idSet ? rows.filter((r) => idSet.has(r.id)) : sinceOpt ? rows.filter((r) => String(r.createdAt) >= sinceOpt) : rows;
   const pickIds = new Set(pickRows.map((r) => r.id));
   const name = (base) => (suffix && /^[a-z0-9-]{1,30}$/.test(suffix) ? `eval/intensive/${base}.${suffix}.local.json` : `eval/intensive/${base}.local.json`);
   if (!suffix) writeFileSync("eval/intensive/region.local.json", JSON.stringify(st ?? {}, null, 1));

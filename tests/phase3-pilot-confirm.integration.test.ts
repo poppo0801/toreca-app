@@ -8,7 +8,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Db } from "@/lib/server/lottery-service";
 import { loadAppData } from "@/lib/server/lottery-service";
 import { appendSourceUrl } from "@/lib/server/collector/run";
-import { checkConfirmable, draftFromProposal, linkProposalToLottery, proposalConfirmEnabled } from "@/lib/server/proposals/confirm";
+import { checkConfirmable, draftFromProposal, linkProposalToLottery, proposalConfirmEnabled, saveProposalLottery } from "@/lib/server/proposals/confirm";
+import { saveLottery } from "@/lib/server/lottery-service";
 import { adminClient, cleanupTestUsers, dbTestsEnabled, signInTestUser } from "./helpers/db";
 
 const URL_BASE = "https://pilot-confirm.example.invalid";
@@ -30,13 +31,13 @@ describe.skipIf(!dbTestsEnabled)("Phase 3 PILOT_READINESS: 人が確定する登
     await admin.from("lotteries").update({ created_at: createdAt }).eq("id", id);
     return id;
   };
-  const mkProposal = async (identity: Record<string, unknown> | null, version = 1) => {
+  const mkProposal = async (identity: Record<string, unknown> | null, version = 1, reuse?: { cand: string; url: string; item: number }) => {
     n++;
-    const url = `${URL_BASE}/${n}`;
-    const cand = (await u1.from("collection_candidates").insert({ household_id: hid, dedupe_key: url, source_url: url, x_post_id: null, title: "t", status: "pending", job_state: "review", reasons: [], last_good: {} as never, draft: {} as never }).select("id").single()).data!.id as string;
+    const url = reuse?.url ?? `${URL_BASE}/${n}`;
+    const cand = reuse?.cand ?? ((await u1.from("collection_candidates").insert({ household_id: hid, dedupe_key: url, source_url: url, x_post_id: null, title: "t", status: "pending", job_state: "review", reasons: [], last_good: {} as never, draft: {} as never }).select("id").single()).data!.id as string);
     const fields: Record<string, unknown> = { store: { value: "架空ホビー駅前店", basis: "observed" }, product: { value: "拡張パック 架空の名前", basis: "observed" }, deadline: { value: "2026-11-30 23:59", basis: "observed" }, ...(identity ? { _identity: { value: "x", basis: "inferred", identity } } : {}) };
     const key = (n.toString(16).padStart(24, "0"));
-    const row = (await admin.from("registration_proposals").insert({ household_id: hid, candidate_id: cand, proposal_key: key, version, input_hash: "abcdefabcdefabcd", item_no: 1, url_status: "url_from_item", decision: "register", verified: true, fields: fields as never, mode: "real", source_urls: [url] } as never).select("id").single()).data!.id as string;
+    const row = (await admin.from("registration_proposals").insert({ household_id: hid, candidate_id: cand, proposal_key: key, version, input_hash: "abcdefabcdefabcd", item_no: reuse?.item ?? 1, url_status: "url_from_item", decision: "register", verified: true, fields: fields as never, mode: "real", source_urls: [url] } as never).select("id").single()).data!.id as string;
     return { cand, row, url };
   };
   beforeAll(async () => {
@@ -103,10 +104,57 @@ describe.skipIf(!dbTestsEnabled)("Phase 3 PILOT_READINESS: 人が確定する登
     expect((await linkProposalToLottery(u1, hid, { proposalId: p.row, version: 1, lotteryId: late, ack: true, appendSource: appendSourceUrl })).ok).toBe(true);
   });
 
+  it("④' 店舗の値を登録済みの系列で系列と店舗に分ける（仮のマスターを増やさない）", async () => {
+    const { splitChainStore } = await import("@/lib/server/proposals/confirm");
+    const data = await loadAppData(u1, hid);
+    expect(splitChainStore("架空ホビー駅前店", data)).toEqual({ chain: "架空ホビー", store: "駅前店" });
+    expect(splitChainStore("架空ホビー 駅前店", data)).toEqual({ chain: "架空ホビー", store: "駅前店" });
+    expect(splitChainStore("まったく別の店", data)).toEqual({ chain: "まったく別の店", store: "" });
+  });
+
   it("④ 登録案から既存の登録フォームの下書きを作る（値はAIの出力のまま、マスターに照合）", async () => {
     const data = await loadAppData(u1, hid);
     const d = draftFromProposal({ fields: { store: { value: "架空ホビー 駅前店" }, product: { value: "拡張パック 架空の名前" }, deadline: { value: "2026-11-30 23:59" }, apply_start: { value: "2026-11-25" } }, source_urls: ["https://x.invalid/1"], apply_unit: "one_form_one" }, data, new Date("2026-11-25T00:00:00Z"));
     expect(d.input.applyDeadline).toMatchObject({ date: "2026-11-30", time: "23:59" });
     expect(d.input.items[0]?.product.name).toContain("架空の名前");
+  });
+
+  it("⑥ 同じ投稿の複数の独立した機会は、項目ごとに確定できる（1件の確定で候補全体を処理済みにせず、他の機会を隠さない）", async () => {
+    const lot = await mkLottery("2026-11-20T00:00:00Z");
+    const ident = { relation: "same", targetId: lot, action: "link_existing", verified: true, candidates: [{ id: lot }], at: new Date().toISOString() };
+    const p1 = await mkProposal(ident);
+    const p2 = await mkProposal({ relation: "independent", targetId: null, action: "create_new", verified: true, candidates: [], at: new Date().toISOString() }, 1, { cand: p1.cand, url: p1.url, item: 2 });
+    expect((await checkConfirmable(u1, hid, p1.row, 1)).check.items).toBe(2);
+    expect((await linkProposalToLottery(u1, hid, { proposalId: p1.row, version: 1, lotteryId: lot, appendSource: appendSourceUrl })).ok).toBe(true);
+    // 候補は一覧に残る（もう1件の機会が未確定）
+    expect((await admin.from("collection_candidates").select("status,lottery_id").eq("id", p1.cand).single()).data).toMatchObject({ status: "pending", lottery_id: null });
+    expect((await checkConfirmable(u1, hid, p1.row, 1)).check.blockers.join()).toContain("確定済み"); // 同じ項目は二重にしない
+    const c2 = await checkConfirmable(u1, hid, p2.row, 1);
+    expect(c2.check.ok).toBe(true);
+    // 2件目を新規に登録すると、全ての機会が確定し、候補は処理済みになる
+    const data = await loadAppData(u1, hid);
+    const input = draftFromProposal({ fields: { store: { value: "別店舗" }, product: { value: "拡張パック 架空の名前" }, deadline: { value: "2026-12-05 23:59" } }, source_urls: [], apply_unit: "one_form_one" }, data, new Date()).input;
+    const saveFn = async (db: Db, h: string, li: typeof input) => { const r = await saveLottery(db, h, null, { ...li, isManaged: false, applications: [] } as never, null); return r.ok ? { ok: true as const, id: r.value.id } : { ok: false as const, error: r.error }; };
+    const s2 = await saveProposalLottery(u1, hid, { proposalId: p2.row, version: 1, input, ack: true, actor: "t", save: saveFn, loadData: (db, h) => loadAppData(db, h) });
+    expect(s2.ok).toBe(true);
+    expect((await admin.from("collection_candidates").select("status").eq("id", p1.cand).single()).data?.status).toBe("auto_registered");
+  });
+
+  it("⑦ 保存の直前の検査: 同時に2回の保存は1件だけ。フォームを開いた後に同じ抽選が登録されていたら、確認なしでは保存しない", async () => {
+    const p = await mkProposal({ relation: "independent", targetId: null, action: "create_new", verified: true, candidates: [], at: new Date(Date.now() + 60_000).toISOString() });
+    const data = await loadAppData(u1, hid);
+    const input = draftFromProposal({ fields: { store: { value: "架空ホビー 駅前店" }, product: { value: "拡張パック 架空の名前" }, deadline: { value: "2026-12-10 23:59" } }, source_urls: [], apply_unit: "one_form_one" }, data, new Date()).input;
+    let saves = 0;
+    const saveFn = async (db: Db, h: string, li: typeof input) => { saves++; await new Promise((r) => setTimeout(r, 300)); const r = await saveLottery(db, h, null, { ...li, isManaged: false, applications: [] } as never, null); return r.ok ? { ok: true as const, id: r.value.id } : { ok: false as const, error: r.error }; };
+    const before = ((await admin.from("lotteries").select("id").eq("household_id", hid)).data ?? []).length;
+    const [a1, a2] = await Promise.all([1, 2].map(() => saveProposalLottery(u1, hid, { proposalId: p.row, version: 1, input, ack: true, actor: "t", save: saveFn, loadData: (db, h) => loadAppData(db, h) }))); // 排他だけを確かめる（確認済み）
+    expect([a1.ok, a2.ok].filter(Boolean)).toHaveLength(1);
+    expect(saves).toBe(1);
+    expect(((await admin.from("lotteries").select("id").eq("household_id", hid)).data ?? []).length).toBe(before + 1);
+    // 同じ内容の別の登録案（旧方式などが先に同じ抽選を登録した状態）: 確認なしでは保存しない
+    const q = await mkProposal({ relation: "independent", targetId: null, action: "create_new", verified: true, candidates: [], at: new Date(Date.now() + 60_000).toISOString() });
+    const r = await saveProposalLottery(u1, hid, { proposalId: q.row, version: 1, input, ack: false, actor: "t", save: saveFn, loadData: (db, h) => loadAppData(db, h) });
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error).toMatch(/同じ抽選|似た抽選/);
   });
 });

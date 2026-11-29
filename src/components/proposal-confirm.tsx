@@ -2,7 +2,7 @@
 
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { linkProposalAction, prepareConfirmAction, recordCreatedAction } from "@/app/(app)/lotteries/candidates/confirm-actions";
+import { linkProposalAction, prepareConfirmAction, saveProposalLotteryAction } from "@/app/(app)/lotteries/candidates/confirm-actions";
 import { Button } from "@/components/ui/button";
 import { LotteryFormDialog } from "@/components/lottery-form";
 import type { LotteryDraft } from "@/lib/lottery-match";
@@ -43,14 +43,12 @@ export function ProposalConfirm({ proposalId, version, candidateId }: { proposal
       setMsg(r.ok ? "既存の抽選に結び付けました" : r.error);
       if (r.ok) router.refresh();
     });
-  const onSaved = async (lotteryId: string | null) => {
+  // 新規の登録: 登録フォームの保存を、確定の経路に差し替える（保存の直前にサーバー側で版・候補・照合・最新の抽選との重複を確かめる。候補の記録・レビューの記録も同じ処理の中）
+  const saveOverride = async (input: Parameters<typeof saveProposalLotteryAction>[0]["input"]) => saveProposalLotteryAction({ proposalId, version, input, ack });
+  const onSaved = (lotteryId: string | null) => {
     setForm(false);
     if (!lotteryId) return;
-    // 既存の候補の登録の記録（候補と抽選の結び付け）→ 登録案のレビューの履歴
-    const res = await fetch("/api/collection", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "markRegistered", id: candidateId, lotteryId }) }).then((x) => x.json()).catch(() => ({ ok: false }));
-    if (!res?.ok) return setMsg("登録は保存しましたが、候補との結び付けの記録に失敗しました（抽選一覧で確認してください）");
-    const rec = await recordCreatedAction({ proposalId, version, lotteryId });
-    setMsg(rec.ok ? "登録しました" : `登録しました（確定の記録に失敗: ${rec.error}）`);
+    setMsg("登録しました");
     router.refresh();
   };
 
@@ -66,6 +64,7 @@ export function ProposalConfirm({ proposalId, version, candidateId }: { proposal
         <div className="space-y-1 text-xs">
           <p>
             照合: <span className="font-medium">{check.identity.label}</span>
+            {check.items > 1 && <span className="text-muted-foreground">（この投稿の {check.items} 件の機会のうちの1件。機会ごとに確定します）</span>}
             {!check.identity.verified && !check.identity.pending ? "（根拠が未確認）" : ""}
           </p>
           {check.blockers.map((b) => (
@@ -107,7 +106,7 @@ export function ProposalConfirm({ proposalId, version, candidateId }: { proposal
         </div>
       )}
       {msg && <p className="mt-1 text-xs" data-testid="proposal-confirm-msg">{msg}</p>}
-      {form && draft && <LotteryFormDialog key={`pc-${proposalId}`} candidateId={candidateId} open lottery={null} onOpenChange={(v) => !v && setForm(false)} prefill={{ draft, runId: null }} onSaved={(id) => void onSaved(id ?? null)} />}
+      {form && draft && <LotteryFormDialog key={`pc-${proposalId}`} candidateId={candidateId} open lottery={null} onOpenChange={(v) => !v && setForm(false)} prefill={{ draft, runId: null }} onSaved={(id) => onSaved(id ?? null)} saveOverride={saveOverride} />}
     </div>
   );
 }
