@@ -563,6 +563,9 @@ export function storeRelation(a: { cls: StoreClass; id: string | null }, b: { cl
   if (a.cls === "fixed" && b.cls === "fixed") return a.id === b.id ? "same" : null;
   if (a.cls === b.cls) return "same"; // online/online, select/select, unconfirmed/unconfirmed
   if ((a.cls === "fixed" && b.cls === "unconfirmed") || (a.cls === "unconfirmed" && b.cls === "fixed")) return "weak";
+  // LIVE_ERROR_ROOT_CAUSE: 店舗が未確定の告知（まとめ・応募フォームだけ等）と、通販・店舗選択式の登録済みの抽選は、同じ抽選のことがある。
+  // 以前は「別の抽選」として扱い、同じ系列・同じ商品・同じ締切でも重複を検出できずに二重登録していた（トレカプラザ55・PAO の実例）。同じかは確定できないので weak（要確認）にする
+  if ((a.cls === "unconfirmed" && (b.cls === "online" || b.cls === "select")) || (b.cls === "unconfirmed" && (a.cls === "online" || a.cls === "select"))) return "weak";
   return null; // 店舗選択式と店舗固定式・店舗未確定、通販と店舗は別の抽選
 }
 

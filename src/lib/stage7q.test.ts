@@ -100,7 +100,7 @@ describe("Stage 7Q: 店舗未確定・店舗選択式・店舗固定式・通販
     expect(storeRelation({ cls: "fixed", id: "a" }, { cls: "fixed", id: "b" })).toBeNull();
     expect(storeRelation({ cls: "unconfirmed", id: null }, { cls: "unconfirmed", id: null })).toBe("same");
     expect(storeRelation({ cls: "fixed", id: "a" }, { cls: "unconfirmed", id: null })).toBe("weak");
-    expect(storeRelation({ cls: "select", id: null }, { cls: "unconfirmed", id: null })).toBeNull();
+    expect(storeRelation({ cls: "select", id: null }, { cls: "unconfirmed", id: null })).toBe("weak"); // LIVE_ERROR_ROOT_CAUSE: 同じ抽選のことがある（要確認）
     expect(storeRelation({ cls: "select", id: "p" }, { cls: "fixed", id: "a" })).toBeNull();
     expect(storeRelation({ cls: "select", id: "p" }, { cls: "select", id: "p" })).toBe("same");
     expect(storeRelation({ cls: "online", id: null }, { cls: "fixed", id: "a" })).toBeNull();
@@ -111,10 +111,10 @@ describe("Stage 7Q: 店舗未確定・店舗選択式・店舗固定式・通販
     expect(dup(input({ chain: { id: "geo", name: "GEO" }, store: { id: "geo1", name: "GEO三宮店", prefecture: "" } }), [sel])).toEqual([]);
     expect(dup(input(select), [fixedGeo])).toEqual([]);
   });
-  it("店舗選択式と店舗未確定も区別する（店舗未確定の抽選は店舗選択式に統合しない）", () => {
+  it("店舗選択式と店舗未確定は統合しない（同じ抽選のことがあるので要確認＝medium。LIVE_ERROR_ROOT_CAUSE）", () => {
     const sel = lot("S1", { chainId: "geo", storeId: "geoph", storeMode: "select_on_apply" });
-    expect(dup(input({ chain: { id: "geo", name: "GEO" } }), [sel])).toEqual([]);
-    expect(dup(input(select), [lot("U1", { chainId: "geo" })])).toEqual([]);
+    expect(dup(input({ chain: { id: "geo", name: "GEO" } }), [sel])[0]).toMatchObject({ level: "medium" });
+    expect(dup(input(select), [lot("U1", { chainId: "geo" })])[0]).toMatchObject({ level: "medium" });
   });
   it("店舗選択式どうしは同じ抽選（high）", () => {
     expect(dup(input(select), [lot("S1", { chainId: "geo", storeId: "geoph", storeMode: "select_on_apply" })])[0]).toMatchObject({ level: "high" });
@@ -127,10 +127,10 @@ describe("Stage 7Q: 店舗未確定・店舗選択式・店舗固定式・通販
     expect(dup(input(), [lot("L1", { storeId: "ds1" })])[0]).toMatchObject({ level: "medium" });
     expect(dup(input({ ...fixed, applyDeadline: flex("2026-11-20") }), [lot("L1")])).toEqual([]);
   });
-  it("通販（オンライン）は店舗とも店舗未確定とも別。通販どうしは同じ", () => {
+  it("通販どうしは同じ。通販と店舗未確定は統合しない（要確認＝medium。LIVE_ERROR_ROOT_CAUSE）", () => {
     const on = { chain: { id: "yd", name: "ヤマダデンキ" }, store: { id: "ydon", name: "オンライン", prefecture: "" } };
     expect(dup(input(on), [lot("L1", { chainId: "yd", storeId: "ydon" })])[0]).toMatchObject({ level: "high" });
-    expect(dup(input(on), [lot("L1", { chainId: "yd" })])).toEqual([]);
+    expect(dup(input(on), [lot("L1", { chainId: "yd" })])[0]).toMatchObject({ level: "medium" });
   });
   it("手動登録（確認済み・店舗確定）と自動登録の重複は、経路にかかわらず同じ判定", () => {
     const manual = lot("M1", { storeId: "ds1" });
