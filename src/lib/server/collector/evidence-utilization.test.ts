@@ -187,3 +187,12 @@ describe("本番シャドーの思考と再開（AUTONOMY_RESTORATION・V22）",
     expect(researchLimits({ search: true })).toMatchObject({ maxTurns: 10, maxFetches: 8, maxSearches: 4, maxRevisions: 2, maxReads: 16 });
   });
 });
+describe("NEW_AI_LAUNCH: 新方式が主体のときの待ち行列", () => {
+  it("確認待ちでない候補（切替の前に処理済み）のジョブは閉じ、確認待ちの候補は残す。旧方式が主体なら従来どおり", () => {
+    const now = new Date("2026-12-01T00:00:00+09:00");
+    expect(queueDecision({ status: "excluded", deadline: null, evaluatedBefore: false, newEngine: true }, now)).toEqual({ action: "skip", reason: "not_pending" });
+    expect(queueDecision({ status: "duplicate", deadline: null, evaluatedBefore: false, continuation: true, newEngine: true }, now)).toEqual({ action: "skip", reason: "not_pending" });
+    expect(queueDecision({ status: "pending", deadline: null, evaluatedBefore: false, newEngine: true }, now)).toEqual({ action: "keep", tier: 0 });
+    expect(queueDecision({ status: "excluded", deadline: null, evaluatedBefore: false }, now)).toEqual({ action: "keep", tier: 0 });
+  });
+});
