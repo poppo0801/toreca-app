@@ -14,7 +14,7 @@ import { assertProductionTarget } from "./lib/target.mjs";
 assertProductionTarget("new-ai-launch.mjs");
 register("./lib/ts-alias-loader.mjs", import.meta.url);
 const arg = (n) => process.argv.includes(`--${n}`);
-const MODE = arg("execute") ? "execute" : arg("pause") ? "pause" : arg("resume") ? "resume" : arg("legacy") ? "legacy" : "check";
+const MODE = arg("execute") ? "execute" : arg("pause") ? "pause" : arg("resume") ? "resume" : arg("legacy") ? "legacy" : arg("extend") ? "extend" : "check";
 const db = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY, { auth: { persistSession: false } });
 const hh = (await db.from("households").select("id")).data ?? [];
 if (hh.length !== 1) throw new Error("世帯がちょうど1つではありません");
@@ -75,5 +75,15 @@ if (MODE === "execute") {
 } else if (MODE === "legacy") {
   await upd("collection_settings", { judgment_engine: "legacy", auto_register: false });
   console.log("復帰: 判断の主体＝旧方式（自動登録は OFF のまま。旧方式の自動登録を戻すのは設定画面での明示操作）");
+} else if (MODE === "extend") {
+  // 予算の継続（利用者の承認 2026-12-01: 12/31 まで・日次¥200・1候補¥25・通算 +¥5,600）。値は引数で明示する
+  const until = process.argv.find((a) => a.startsWith("--until="))?.slice(8);
+  const totalJpy = Number(process.argv.find((a) => a.startsWith("--total="))?.slice(8));
+  const monthlyJpy = Number(process.argv.find((a) => a.startsWith("--monthly="))?.slice(10));
+  if (!until || !(totalJpy > 0)) throw new Error("--until= と --total= が必要です");
+  const before = (await db.from("shadow_settings").select("valid_until,total_budget_jpy,monthly_budget_jpy,daily_budget_jpy,per_case_cap_jpy").eq("household_id", hid).single()).data;
+  entry.before.budget = before;
+  await upd("shadow_settings", { valid_until: new Date(until).toISOString(), total_budget_jpy: totalJpy, ...(monthlyJpy > 0 ? { monthly_budget_jpy: monthlyJpy } : {}) });
+  console.log(`予算: 期限 ${until}・通算 ¥${before.total_budget_jpy} → ¥${totalJpy}${monthlyJpy > 0 ? `・月次 ¥${before.monthly_budget_jpy} → ¥${monthlyJpy}` : `・月次 ¥${before.monthly_budget_jpy}（変更なし）`}・日次 ¥${before.daily_budget_jpy}・1候補 ¥${before.per_case_cap_jpy}`);
 } else console.log("確認だけ（書き込みなし）");
 if (MODE !== "check") writeFileSync("eval/live/launch-log.local.json", JSON.stringify([...log, entry], null, 1));
