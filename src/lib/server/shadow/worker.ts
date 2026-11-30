@@ -83,6 +83,8 @@ export interface ShadowWorkerDeps {
    * 渡されたときは、**このジョブが従来の判断・一覧処理の代わりに**候補1件を処理する（同じ候補に2つのAI費用を掛けない）。未設定なら従来どおり。
    * 本番の多重ゲート・費用の事前検査・停止は、ジョブ側（proposal-job.ts）とここのDB設定・予算で二重にかかる。
    */
+  /** NEW_AI_LAUNCH: 新方式の自動の確定（auto-apply.ts）。candidate は登録案の保存の後に1候補、sweep は実行の最初に未反映の候補を見直す。結果は理由コード（記録用） */
+  autoApply?: { candidate: (householdId: string, candidateId: string) => Promise<string>; sweep: (workerId: string) => Promise<number> };
   proposalJob?: (a: { householdId: string; candidate: CandidateRow; settings: ProposalJobSettings; spentTodayJpy: number; remainingJpy: number; /** AUTONOMY_RESTORATION（再開）: 1回の実行を安全に終えるべき時刻・同じジョブで完了した項目・同じジョブで使った費用 */ runDeadlineMs?: number; doneItems?: number[]; spentOnJobJpy?: number }) => Promise<ProposalJobResult>;
   imageVerify?: (a: { householdId: string; candidateId: string; readings: ImageReading[]; refs: string[]; budgetJpy: number }) => Promise<ImageVerification>;
 }
@@ -98,6 +100,8 @@ export interface ShadowWorkerResult {
   spentJpy: number;
   byStatus: Record<string, number>;
   byReason: Record<string, number>;
+  /** NEW_AI_LAUNCH: 実行の最初の見直しで反映した候補の数 */
+  autoSwept?: number;
 }
 
 type RpcResult = { data: unknown; error: { message: string } | null };
@@ -217,6 +221,8 @@ export async function runShadowWorker(deps: ShadowWorkerDeps): Promise<ShadowWor
   const budgetMs = deps.timeBudgetMs ?? 280_000; // 本番のルート（関数の時間枠300秒）と同じ既定（AUTONOMY_RESTORATION）
   const jobTimeout = deps.perJobTimeoutMs ?? 45_000;
 
+  // NEW_AI_LAUNCH: 判断・照合が済んでいて未反映の候補を反映する（AIなし。ロックが取れない・無効なら何もしない）
+  if (deps.autoApply) res.autoSwept = await deps.autoApply.sweep(workerId).catch(() => 0);
   // 待ち行列の優先順位（EVIDENCE_UTILIZATION。AIなし・費用0）: 締切を過ぎた候補は閉じ、締切が近い・確認待ち・未評価の候補を先に
   if (deps.proposalJob) await prioritizeShadowQueue(db, now());
   const leased = await rpc(db)("shadow_lease", { p_worker: workerId, p_limit: deps.limit ?? 3, p_lease_seconds: Math.ceil((jobTimeout * 2 + 15_000) / 1000) });
@@ -405,6 +411,14 @@ export async function runShadowWorker(deps: ShadowWorkerDeps): Promise<ShadowWor
           bump(res.byReason, pr.fatal);
           for (const r of jobs.slice(n)) await requeue(r, new Date(now().getTime() + 60 * 60_000), pr.fatal, false);
           return { ...res, stoppedBy: "provider_error", notAllowedReason: pr.fatal };
+        }
+        // NEW_AI_LAUNCH: 新方式の自動の確定（判断の主体が新方式・自動登録 ON のときだけ。auto-apply.ts）。世帯の排他（同じロック）を取り直してから行い、別の候補の同時の登録を直列にする
+        if (deps.autoApply && pr.status !== "error") {
+          const lk = await rpc(db)("shadow_budget_lock", { p_household: j.household_id, p_worker: workerId, p_seconds: 120 }).then((x) => x, () => ({ data: false, error: true }));
+          if (!lk.error && lk.data === true) {
+            const ar = await deps.autoApply.candidate(j.household_id, j.candidate_id).catch(() => null);
+            if (ar) bump(res.byReason, `auto_${ar}`.slice(0, 40));
+          } else bump(res.byReason, "auto_lock_busy"); // 次の実行の見直し（sweep）で反映する
         }
         if (pr.status === "error") {
           if (j.attempts >= j.max_attempts) await finish(j, "failed", "proposal_error");

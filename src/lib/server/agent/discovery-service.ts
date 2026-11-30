@@ -192,7 +192,7 @@ export function countsOf(records: DiscoveryRunRecord[], outcomes: IntakeOutcome[
 
 export async function runAutonomousCollection(d: AutonomousDeps): Promise<AutonomousResult> {
   const { db, householdId: hid, now } = d;
-  const settings = (await anyDb(db).from("collection_settings").select("collection_engine,prefectures,auto_register,schedule_hour_jst,schedule_hour2_jst").eq("household_id", hid).maybeSingle()).data as { collection_engine?: string; prefectures?: string[]; auto_register?: boolean; schedule_hour_jst?: number; schedule_hour2_jst?: number | null } | null;
+  const settings = (await anyDb(db).from("collection_settings").select("collection_engine,prefectures,auto_register,judgment_engine,schedule_hour_jst,schedule_hour2_jst").eq("household_id", hid).maybeSingle()).data as { collection_engine?: string; prefectures?: string[]; auto_register?: boolean; judgment_engine?: string; schedule_hour_jst?: number; schedule_hour2_jst?: number | null } | null;
   const eff = resolveEffectiveEngine({ stored: settings?.collection_engine, loadFailed: !settings, toremaneEnv: d.env?.toremaneEnv ?? process.env.TOREMANE_ENV, enabled: d.env?.enabled ?? process.env.AUTONOMOUS_COLLECTION === "on" });
   if (eff.engine !== "autonomous") return { ok: false, skipped: true, reason: eff.note ?? "収集方式が自律型AI主体ではありません" };
   // 従来方式の収集が実行中なら開始しない（同時に本登録処理を行わない）
@@ -234,7 +234,7 @@ export async function runAutonomousCollection(d: AutonomousDeps): Promise<Autono
     await anyDb(db).from("discovery_runs").update({ records: res.records.map(compactRecord) as unknown as Json, mission_ids: missions.map((m) => m.id), cost_jpy: res.totalCostJpy, duration_ms: Date.now() - t0 }).eq("id", runId);
     const outcomes: IntakeOutcome[] = [];
     const deadlineAt = t0 + (d.totalBudgetMs ?? timeBudget + 40_000);
-    for (const r of res.records) outcomes.push(...(await intakeRecord({ db, householdId: hid, record: r, world: d.world, now, autoRegister: settings?.auto_register !== false, actor: d.actor, asService: d.asService, extractor: d.extractor, runId, deadlineAt })));
+    for (const r of res.records) outcomes.push(...(await intakeRecord({ db, householdId: hid, record: r, world: d.world, now, autoRegister: settings?.auto_register !== false && (settings?.judgment_engine ?? "legacy") === "legacy", actor: d.actor, asService: d.asService, extractor: d.extractor, runId, deadlineAt })));
     const counts = countsOf(res.records, outcomes);
     const stops = res.records.map((r) => r.stop.reason);
     const status = res.records.length > 0 && stops.every((s) => s === "llm_failure") ? "failed" : stops.some((s) => ["cost_limit", "time_limit", "step_limit", "fetch_limit", "search_limit"].includes(s)) ? "limit_reached" : "completed";

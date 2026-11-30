@@ -1,4 +1,5 @@
 import "server-only";
+import { legacyMayDecide, loadDecisionEngine } from "@/lib/server/decision-engine";
 import { normalizeUrl, parseListing, type AdapterId } from "@/lib/collector/listing";
 import { matchExistingLottery } from "@/lib/collector/crossref";
 import { jstDateString } from "@/lib/datetime";
@@ -16,6 +17,8 @@ import { fetchRespectingRobots } from "@/lib/server/safe-fetch";
 export async function enrichFromListings(deps: CollectDeps, opts: { max: number }): Promise<{ checked: number; enriched: number }> {
   const { db, householdId } = deps;
   const out = { checked: 0, enriched: 0 };
+  // NEW_AI_LAUNCH: 新方式が判断の主体のときは、旧方式の一覧の表示による既存への結び付けをしない
+  if (!legacyMayDecide(deps.decisionEngine ?? (await loadDecisionEngine(db, householdId)).engine)) return out;
   const { data: rows } = await db
     .from("collection_candidates")
     .select("id,source_id,source_url,draft,triage,manual_state,job_state,status")

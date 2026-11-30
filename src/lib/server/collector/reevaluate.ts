@@ -1,4 +1,5 @@
 import "server-only";
+import { decisionEngineOf, legacyMayDecide } from "@/lib/server/decision-engine";
 import { judge, isXCandidate, type CandidateLite, type Judgement, type ReevalClass, type StoredDraft } from "@/lib/collector/reevaluate";
 import { isReady } from "@/lib/collector/ready";
 import { rebuildQueued } from "@/lib/collector/queued";
@@ -97,6 +98,8 @@ export async function runReevaluation(deps: CollectDeps, opts: ReevalOptions): P
   const timeLeft = () => (opts.budgetMs ?? 54_000) - (Date.now() - started);
   const { data: settings } = await db.from("collection_settings").select("*").eq("household_id", householdId).maybeSingle();
   if (!settings) return { ok: false, message: "自動収集の設定がありません" };
+  // NEW_AI_LAUNCH: 新方式が判断の主体のときは、旧方式の再評価（登録・除外・統合）をしない
+  if (!legacyMayDecide(decisionEngineOf((settings as { judgment_engine?: string }).judgment_engine))) return { ok: false, message: "新方式（AI）が判断しているため、旧方式の再評価は行いません" };
   const cond = conditionsFromRow(settings as unknown as Record<string, unknown>);
   const autoRegisterOff = (settings as { auto_register?: boolean }).auto_register === false;
   let data = await loadAppData(db, householdId);

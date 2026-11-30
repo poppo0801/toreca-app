@@ -1,4 +1,5 @@
 import "server-only";
+import { legacyMayDecide, loadDecisionEngine } from "@/lib/server/decision-engine";
 import { hashNormalized } from "@/lib/collector/queue";
 import { rebuildQueued } from "@/lib/collector/queued";
 import { decideHold, lowInfoOverride, needsImageRetry, triagePatch } from "@/lib/collector/triage";
@@ -29,6 +30,8 @@ function altTriedOf(draft: unknown): boolean {
 export async function runHoldPass(deps: CollectDeps, opts: { max: number; timeLeft: () => number }): Promise<{ checked: number; resolved: number; held: number; manual: number; reanalyze: number }> {
   const { db, householdId, now } = deps;
   const out = { checked: 0, resolved: 0, held: 0, manual: 0, reanalyze: 0 };
+  // NEW_AI_LAUNCH: 新方式が判断の主体のときは、旧方式の保留の見直し（受付終了の除外・再評価での登録）をしない
+  if (!legacyMayDecide(deps.decisionEngine ?? (await loadDecisionEngine(db, householdId)).engine)) return out;
   const nowIso = now.toISOString();
   const base = () => db.from("collection_candidates").select("id,source_url,dedupe_key,reasons,due_at,hold_count,page_hash,draft,last_checked_at,triage,ai_calls,x_post_id,fail_kind,memo_id").eq("household_id", householdId).eq("job_state", "review").eq("status", "pending").eq("kind", "new");
   const [due, legacy] = await Promise.all([base().eq("triage", "auto_retry").lte("next_run_at", nowIso).order("due_at", { ascending: true, nullsFirst: false }).limit(opts.max), base().is("triage", null).limit(Math.max(0, Math.floor(opts.max / 2)))]);

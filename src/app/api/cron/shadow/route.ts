@@ -39,7 +39,9 @@ async function handle(req: NextRequest) {
   const proposalMode = ["on", "1", "yes"].includes(process.env.PROPOSAL_PROD_PREVIEW ?? "");
   const proposalJob = proposalMode ? (a: Parameters<NonNullable<Parameters<typeof runShadowWorker>[0]["proposalJob"]>>[0]) => runShadowProposalJob({ db, ...a, client: client as never, runBudget: callBudget, searchProvider: makeWebSearchProvider(client as never, "claude-haiku-5-5") }) : undefined;
   const work = async () => {
-    const result = await runShadowWorker({ db, model, ...(proposalJob ? { proposalJob } : {}), imageVerify, listModel: makeAnthropicListModel(client), callBudget, workerId: `cron-${crypto.randomUUID().slice(0, 8)}`, limit: 3, timeBudgetMs: 280_000, ...(proposalJob ? { perJobTimeoutMs: 150_000 } : {}) });
+    // NEW_AI_LAUNCH: 新方式の自動の確定（判断の主体が新方式・自動登録 ON のときだけ動く。それ以外は何もしない）
+    const { makeAutoApplyHooks } = await import("@/lib/server/proposals/auto-apply-hooks");
+    const result = await runShadowWorker({ db, model, ...(proposalJob ? { proposalJob, autoApply: makeAutoApplyHooks(db) } : {}), imageVerify, listModel: makeAnthropicListModel(client), callBudget, workerId: `cron-${crypto.randomUUID().slice(0, 8)}`, limit: 3, timeBudgetMs: 280_000, ...(proposalJob ? { perJobTimeoutMs: 150_000 } : {}) });
     // 保持期限の掃除（期限を過ぎた記録・終了済みジョブ）。失敗しても本処理には影響しない
     await (db as unknown as { rpc: (n: string) => PromiseLike<unknown> }).rpc("shadow_purge").then(
       () => undefined,
