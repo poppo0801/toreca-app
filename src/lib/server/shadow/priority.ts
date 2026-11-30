@@ -8,7 +8,7 @@
  *  - 再開待ち（調査の続き）のジョブは最優先（始めた調査を完了させる）。一律の再実行・削除はしない。判別できない（締切が不明）ものは通常の順番のまま。
  */
 export type QueueTier = 0 | 1 | 2;
-export type QueueDecision = { action: "skip"; reason: "deadline_passed" } | { action: "keep"; tier: QueueTier };
+export type QueueDecision = { action: "skip"; reason: "deadline_passed" | "not_pending" } | { action: "keep"; tier: QueueTier };
 
 export interface QueueCandidateView {
   status: string | null;
@@ -22,6 +22,8 @@ export interface QueueCandidateView {
   newAiDeadline?: string | null | "excluded";
   /** このジョブが調査の続き（再開待ち） */
   continuation?: boolean;
+  /** 世帯の判断の主体が新方式（NEW_AI_LAUNCH） */
+  newEngine?: boolean;
 }
 
 const jstDay = (d: Date): string => new Date(d.getTime() + 9 * 3_600_000).toISOString().slice(0, 10);
@@ -31,6 +33,9 @@ const isDay = (s: string | null | undefined): s is string => !!s && /^\d{4}-\d{2
 /** 1件の判定（純関数） */
 export function queueDecision(c: QueueCandidateView, now: Date): QueueDecision {
   const today = jstDay(now);
+  // NEW_AI_LAUNCH: 新方式が判断の主体のときは、確定の対象（確認待ち）でない候補のジョブは閉じる。
+  // 切替の前に処理済み（除外・重複・登録済み）の候補を評価しても反映先が無く、確認待ちの候補を後回しにして予算を使っていた（11/30 の始動の直後に9件・約¥20）
+  if (c.newEngine && c.status !== null && c.status !== "pending") return { action: "skip", reason: "not_pending" };
   if (c.continuation) return { action: "keep", tier: 0 };
   const complete = c.completedByNewAi ?? c.evaluatedBefore;
   const legacyPassed = isDay(c.deadline) && c.deadline < today;
@@ -87,13 +92,16 @@ export async function prioritizeShadowQueue(db: unknown, now: Date, limit = 120)
     const byCand = new Map<string, PropRow[]>();
     for (const p of props) byCand.set(p.candidate_id, [...(byCand.get(p.candidate_id) ?? []), p]);
     const byId = new Map(cands.map((c) => [c.id, c]));
+    const hids = [...new Set(jobs.map((j) => j.household_id))];
+    const engines = ((await t("collection_settings").select("household_id,judgment_engine").in("household_id", hids)).data ?? []) as { household_id: string; judgment_engine: string | null }[];
+    const newEngine = new Set(engines.filter((e) => e.judgment_engine === "case").map((e) => e.household_id));
     for (const j of jobs) {
       const c = byId.get(j.candidate_id);
       if (!c) continue;
       out.checked++;
       const rows = byCand.get(j.candidate_id) ?? [];
       const v = newAiView(rows);
-      const d = queueDecision({ status: c.status, deadline: c.draft?.input?.applyDeadline?.date ?? null, evaluatedBefore: rows.length > 0, completedByNewAi: v.completed, newAiDeadline: v.deadline, continuation: j.last_error === "resume" }, now);
+      const d = queueDecision({ status: c.status, deadline: c.draft?.input?.applyDeadline?.date ?? null, evaluatedBefore: rows.length > 0, completedByNewAi: v.completed, newAiDeadline: v.deadline, continuation: j.last_error === "resume", newEngine: newEngine.has(j.household_id) }, now);
       if (d.action === "skip") {
         const r = await t("shadow_jobs").update({ status: "skipped", skip_reason: d.reason, updated_at: now.toISOString() }).eq("id", j.id).eq("status", "queued");
         if (!r.error) out.skipped++;
