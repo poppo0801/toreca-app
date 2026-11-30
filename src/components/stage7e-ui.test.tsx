@@ -72,6 +72,14 @@ const toAll = async () => {
 };
 
 describe("Stage 7E: 購入記録ページ", () => {
+  // 月の初期表示は実行日の月。テストデータ（2026年11月）に合わせて実行日を固定する（以前は実行日が12月になると失敗した）
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(NOW);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
   it("タブは左が商品別の累計・右が購入履歴で、初期表示は商品別の累計", () => {
     mountView();
     const tabs = [...document.body.querySelectorAll<HTMLElement>('[role="tablist"][aria-label="表示の切替"] [role="tab"]')];
