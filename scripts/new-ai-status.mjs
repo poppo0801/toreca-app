@@ -10,7 +10,7 @@ const since = process.argv.find((a) => a.startsWith("--since="))?.slice(8) ?? ne
 const jst = (t) => new Date(new Date(t).getTime() + 9 * 3600e3).toISOString().slice(5, 16).replace("T", " ");
 const cs = (await db.from("collection_settings").select("judgment_engine,auto_register").eq("household_id", hid).single()).data;
 console.log(`判断の主体: ${cs.judgment_engine === "case" ? "新方式" : cs.judgment_engine}／自動登録: ${cs.auto_register ? "ON" : "OFF"}／集計の起点: ${jst(since)} JST`);
-const cands = ((await db.from("collection_candidates").select("id,status,job_state,reasons,draft,updated_at").eq("household_id", hid).gte("updated_at", since).limit(1000)).data ?? []);
+const cands = ((await db.from("collection_candidates").select("id,status,job_state,reasons,draft").eq("household_id", hid).not("draft->autoApplyCheck", "is", null).limit(1000)).data ?? []);
 const auto = cands.filter((c) => c.draft?.autoApply && Object.keys(c.draft.autoApply).length);
 const acts = auto.flatMap((c) => Object.values(c.draft.autoApply).filter((s) => s.at >= since).map((s) => ({ c: c.id.slice(0, 8), ...s })));
 const n = (a) => acts.filter((x) => x.action === a).length;
