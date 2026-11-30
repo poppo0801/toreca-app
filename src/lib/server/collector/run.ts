@@ -1,5 +1,6 @@
 import { buildEvidence, carryOverRechecked, evidenceFromLastGood, imageReadingsFromExtraction, MAX_EVIDENCE_LINKS, MAX_IMAGE_REFS, type StoredEvidence } from "@/lib/collector/evidence";
 import { shadowJobHash } from "@/lib/collector/shadow-hash";
+import { legacyMayDecide, loadDecisionEngine, type DecisionEngine } from "@/lib/server/decision-engine";
 import { ONLINE_STORE_NAME, isOnlineStore } from "@/lib/store-online";
 import "server-only";
 import { createHash } from "node:crypto";
@@ -123,6 +124,8 @@ const MAX_ATTEMPTS = QUEUE_MAX_ATTEMPTS;
 const AI_CONCURRENCY = 4;
 
 export interface CollectDeps {
+  /** NEW_AI_LAUNCH: 判断の主体（decision-engine.ts）。new／unknown のとき、旧方式は登録・除外・統合・既存の補足をしない（原文の保存と下書きまで）。未設定は実行の最初に読む */
+  decisionEngine?: DecisionEngine;
   /** Stage 10K: 新AIシャドーのキューへの投入口（既定は未設定＝何もしない）。AIは呼ばず・待たない。旧方式の確定・保存の後に、保存した原文のハッシュだけを渡す */
   shadowEnqueue?: (candidateId: string, evidenceHash: string) => Promise<boolean>;
   /** 商品マスター由来の関連語（Stage 9B。X投稿の関連判定用。未設定なら初回に読み込む） */
@@ -761,7 +764,8 @@ async function processCandidate(deps: CollectDeps, data: AppData, cond: Collecti
     const cls = classifyFailure(message, { external });
     const delay = cls.permanent ? null : backoffMs(c.attempts);
     // 受付終了後の取得失敗は、失敗ではなく「受付終了」として除外する（失敗件数に数えず、原因は記録する）
-    const lapsed = c.due_at ? new Date(c.due_at).getTime() < deps.now.getTime() : false;
+    // 新方式が主体のときは、旧方式の締切（推定）で除外しない（取得の失敗は従来どおり再試行・要確認にする）
+    const lapsed = legacyMayDecide(deps.decisionEngine) && c.due_at ? new Date(c.due_at).getTime() < deps.now.getTime() : false;
     // 取得困難の記録（原因・回数・最終確認日・代替取得の成否）。代替の取得方法（一覧の表示）を試した結果も残す
     if (!lapsed && (delay === null || cls.permanent)) await recordHardSource(db, deps.householdId, deps.now, { url: c.source_url ?? q.url, failKind: cls.kind, alt: q.viaList === undefined && cls.permanent ? { source: "list_text", ok: false } : undefined });
     if (lapsed) {
@@ -772,7 +776,7 @@ async function processCandidate(deps: CollectDeps, data: AppData, cond: Collecti
       const hd = decideHold({ now: deps.now, dueAt: c.due_at ? new Date(c.due_at) : null, gaps: [message], holdCount: c.hold_count ?? 0, failKind: cls.kind, altTried: cls.permanent, important: !!q.memoId });
       if (hd.triage === "auto_retry") {
         await db.from("collection_candidates").update({ status: "pending", job_state: "retry", attempts: 0, fail_kind: cls.kind, reasons: [message, `原因: ${FAIL_KIND_LABEL[cls.kind]}`, hd.reason], last_error: message.slice(0, 300), ...triagePatch(hd, c, deps.now), ...acct, ...clear }).eq("id", c.id);
-      } else if (hd.triage === "auto_exclude") {
+      } else if (hd.triage === "auto_exclude" && legacyMayDecide(deps.decisionEngine)) {
         await db.from("collection_candidates").update({ status: "excluded", job_state: "skipped", fail_kind: "expired", reasons: [hd.reason], last_error: message.slice(0, 300), completed_at: nowIso, resolved_at: nowIso, ...triagePatch(hd, c, deps.now), ...acct, ...clear }).eq("id", c.id);
         await bumpStats(db, deps.householdId, deps.now, { excluded: 1 });
       } else {
@@ -790,6 +794,11 @@ async function processCandidate(deps: CollectDeps, data: AppData, cond: Collecti
   const callCost = await logAi(deps, result, q.url, q.reason ?? "initial").catch(() => 0);
   if (result.ok || result.code !== "fetch_failed") acct = { ...trace, ai_calls: (c.ai_calls ?? 0) + 1, cost_jpy: Math.round(((Number(c.cost_jpy) || 0) + callCost) * 10000) / 10000 };
   if (!result.ok) {
+    if ((result.code === "not_lottery" || result.code === "nothing_found") && !legacyMayDecide(deps.decisionEngine)) {
+      // 新方式が主体: 旧方式の「抽選ではない」で候補を閉じない（新方式が原文から判断する）
+      await finish("review", { status: "pending", reasons: ["新方式（AI）の判断待ち（旧方式の読み取りでは抽選の告知と判断できませんでした）"], draft: null }, { review_added: 1 });
+      return { usedAi: true, registered: false, aiFailed: false };
+    }
     if (result.code === "not_lottery" || result.code === "nothing_found") {
       await finish("skipped", { status: "excluded", reasons: ["抽選の告知とは判断できませんでした"], draft: null }, { excluded: 1 });
       return { usedAi: true, registered: false, aiFailed: false };
@@ -1041,6 +1050,15 @@ async function processCandidate(deps: CollectDeps, data: AppData, cond: Collecti
   // 収集元の除外ルール（利用者が指定した店舗・系列）に一致したら登録しない。理由は残す
   // 抽選の実施を示す文言があるか（「新商品が発売される」だけの告知を、抽選予告として追跡・統合しない）
   const wording = hasLotteryWording([q.post?.text, q.post?.quoted?.text, q.card, q.context, q.title, result.extraction.announcementMethod, result.extraction.notes, result.extraction.conditionsText, result.extraction.verificationText, ...Object.values(draft.evidence).map((e) => e?.quote)]);
+  // NEW_AI_LAUNCH: 新方式が判断の主体のときは、旧方式はここまで（原文の保存・下書き＝人の確認用と補助の証拠）。
+  // 以降の補足投稿の統合・除外ルール・予告の追跡・候補の統合・既存の抽選の自動更新・重複の判定・登録・保留/除外の振り分けは行わない。判断は新方式（auto-apply.ts）
+  if (!legacyMayDecide(deps.decisionEngine)) {
+    const storedNew = { input, flags: draft.flags, summary: draft.summary, evidence: draft.evidence, modePending: draft.modePending, warnings: draft.warnings.slice(0, 10), notices: result.notices.slice(0, 5), confirmedAt: nowIso, engine: result.engine, listInfo: listInfoFromQueued(q, nowIso), viaList: !!q.viaList, legacyOnly: true } as unknown as Json;
+    // 登録済みの抽選の再確認（候補に抽選が結び付いている）は、候補の状態（登録済み・重複）を変えない。既存の確定値は自動で変えない
+    if (c.lottery_id) await finish("review", { reasons: ["再確認: 内容の変更を検出しました（新方式（AI）の判断待ち・既存の抽選は変更していません）"], draft: { ...((c.draft as object | null) ?? {}), legacyRecheck: storedNew } as unknown as Json });
+    else await finish("review", { status: "pending", reasons: ["新方式（AI）の判断待ち（旧方式の読み取りは参考）"], draft: storedNew }, { review_added: 1 });
+    return { usedAi: true, registered: false, aiFailed: false };
+  }
   // ---- 複数情報源の項目単位の統合（Stage 6D）。保存済みの解析結果だけを使い、AIは呼ばない
   const sctx = (deps.sourceCtx ??= await loadSourceCtx(db, deps.householdId).catch(() => ({ officialAccounts: new Set<string>(), aggregatorAccounts: new Set<string>(), listHosts: new Set(["pokeso.jp", "torecabiyori.com"]) })));
   const sc = classifySource(q.url, sctx);
@@ -1716,6 +1734,7 @@ export async function processQueue(deps: CollectDeps, ctx: QueueCtx): Promise<Qu
   const workerId = `w-${Math.random().toString(36).slice(2, 10)}`;
   let fails = ctx.settings.consecutive_failures ?? 0;
   const lease = 150;
+  deps.decisionEngine ??= (await loadDecisionEngine(db, householdId)).engine;
   const rules = await activeExclusions(db, householdId);
   deps.excludedChains = rules.some((r) => r.scope === "chain") ? await loadExcludedChains(db, householdId).catch(() => []) : [];
   const userRules = await activeUserRules(db, householdId);

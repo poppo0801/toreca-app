@@ -1,4 +1,5 @@
 import "server-only";
+import { legacyMayDecide, loadDecisionEngine } from "@/lib/server/decision-engine";
 import { assessCompleteness, RANKS } from "@/lib/collector/completeness";
 import { conflictLabels, FIELD_LABEL, mergeSides, type Conflict, type FieldKey, type Side } from "@/lib/collector/fields";
 import { isSupplement, matchOpen, matchSupplement, type OpenLite } from "@/lib/collector/supplement";
@@ -46,6 +47,8 @@ const idx = (r: string) => RANKS.indexOf(r as never);
 
 export async function runMergePass(deps: CollectDeps, opts: { execute: boolean; ids?: string[] }): Promise<MergeReport> {
   const { db, householdId, now } = deps;
+  // NEW_AI_LAUNCH: 新方式が判断の主体のときは、旧方式の候補どうしの統合・除外をしない
+  if (!legacyMayDecide(deps.decisionEngine ?? (await loadDecisionEngine(db, householdId)).engine)) return { execute: opts.execute, candidates: 0, plans: [], related: [], filledFields: 0, conflictCount: 0, rankBefore: {}, rankAfter: {}, rows: [] };
   const nowIso = now.toISOString();
   const today = jstDateString(now);
   const sctx = await loadSourceCtx(db, householdId);
@@ -182,6 +185,7 @@ export async function runMergePass(deps: CollectDeps, opts: { execute: boolean; 
  */
 export async function runLowInfoPass(deps: CollectDeps, opts: { execute: boolean }): Promise<{ candidates: number; moved: { id: string; rank: string }[]; kept: number }> {
   const { db, householdId, now } = deps;
+  if (!legacyMayDecide(deps.decisionEngine ?? (await loadDecisionEngine(db, householdId)).engine)) return { candidates: 0, moved: [], kept: 0 }; // NEW_AI_LAUNCH
   const today = jstDateString(now);
   const sctx = await loadSourceCtx(db, householdId);
   const all = await loadOpen(db, householdId, sctx);

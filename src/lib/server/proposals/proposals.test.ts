@@ -157,8 +157,8 @@ describe("静的確認: 登録案の機能は、抽選・応募・購入・通�
     expect(run).not.toMatch(/server\/proposals\//);
     expect(run.indexOf("proposalAfterCandidate(")).toBeGreaterThan(run.indexOf("shadow.schedule("));
   });
-  it("登録案のコードを import する非テストのファイルは、想定した入口だけ（候補の画面・その操作・収集の接続口・登録案の部品）", () => {
-    const allowed = new Set(["src/lib/server/shadow/proposal-job.ts", "src/lib/server/shadow/worker.ts", "src/app/(app)/lotteries/candidates/page.tsx", "src/app/(app)/lotteries/candidates/proposal-actions.ts", "src/lib/server/collector/proposal-hook.ts", "src/components/proposal-preview.tsx", "src/components/candidates-view.tsx", "src/lib/judgment/xsource/vision-real.ts", "src/lib/server/collector/link-recheck.ts", "src/lib/server/collector/db-host-gate.ts", "src/lib/server/collector/image-intake.ts", /* PILOT_READINESS: 人が確定する登録案（既定OFF・proposalConfirmEnabled） */ "src/app/(app)/lotteries/candidates/confirm-actions.ts", "src/components/proposal-confirm.tsx"]);
+  it("登録案のコードを import する非テストのファイルは、想定した入口だけ（候補の画面・その操作・収集の接続口・登録案の部品・新方式の自動の確定の入口（NEW_AI_LAUNCH））", () => {
+    const allowed = new Set(["src/app/api/cron/shadow/route.ts", "src/lib/server/shadow/proposal-job.ts", "src/lib/server/shadow/worker.ts", "src/app/(app)/lotteries/candidates/page.tsx", "src/app/(app)/lotteries/candidates/proposal-actions.ts", "src/lib/server/collector/proposal-hook.ts", "src/components/proposal-preview.tsx", "src/components/candidates-view.tsx", "src/lib/judgment/xsource/vision-real.ts", "src/lib/server/collector/link-recheck.ts", "src/lib/server/collector/db-host-gate.ts", "src/lib/server/collector/image-intake.ts", /* PILOT_READINESS: 人が確定する登録案（既定OFF・proposalConfirmEnabled） */ "src/app/(app)/lotteries/candidates/confirm-actions.ts", "src/components/proposal-confirm.tsx"]);
     const users = walk("src").filter((f) => !/\.test\.tsx?$/.test(f) && !f.startsWith("src/lib/server/proposals/") && /server\/proposals\//.test(readFileSync(f, "utf8")));
     for (const f of users) expect(allowed.has(f.split("\\").join("/")), f).toBe(true);
   });

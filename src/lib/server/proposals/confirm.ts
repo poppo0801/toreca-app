@@ -59,7 +59,8 @@ const flex = (v: string | null | undefined): { year: number; month: number; day:
 };
 const unitOf: Record<string, "store_select" | "store_independent" | "per_product" | "single" | "unknown"> = { one_form_one: "single", store_select: "store_select", per_store: "store_independent", per_product: "per_product", unknown: "unknown" };
 
-const nz = (x: string): string => x.normalize("NFKC").replace(/[s　]+/g, "").toLowerCase();
+// 空白（全角を含む）を除いて比べる。以前は正規表現の「\s」が「s」になっており、英字の s を消していた（NEW_AI_LAUNCH で是正）
+const nz = (x: string): string => x.normalize("NFKC").replace(/[\s　]+/g, "").toLowerCase();
 /** 店舗の値を、登録済みの系列の名称・別名（最も長く一致するもの）で、系列と店舗に分ける */
 export function splitChainStore(text: string, data: Pick<AppData, "chains">): { chain: string; store: string } {
   const t = nz(text);
@@ -73,8 +74,16 @@ export function splitChainStore(text: string, data: Pick<AppData, "chains">): { 
   if (!best) return { chain: text.trim(), store: "" };
   // 元の文字列から、系列の名前の長さ分（正規化後）を取り除いた残りを店舗名にする
   let i = 0, seen = 0;
-  while (i < text.length && seen < best.len) { if (!/[s　]/.test(text[i])) seen += nz(text[i]).length || 1; i++; }
-  return { chain: best.name, store: text.slice(i).replace(/^[s　・／/()（）【】-]+/, "").trim() };
+  while (i < text.length && seen < best.len) { if (!/[\s　]/.test(text[i])) seen += nz(text[i]).length || 1; i++; }
+  return { chain: best.name, store: text.slice(i).replace(/^[\s　・／/()（）【】-]+/, "").trim() };
+}
+
+/** 登録案の商品の値を商品ごとに分ける（区切りは「／」「/」だけ。分けた片方が短すぎるときは1つの名前のまま） */
+export function productNames(value: string): string[] {
+  const t = value.trim();
+  if (!t) return [];
+  const parts = t.split(/\s*[／/]\s*/).map((x) => x.trim()).filter(Boolean);
+  return parts.length > 1 && parts.every((x) => x.length >= 3) ? parts.slice(0, 8) : [t];
 }
 
 /** 登録案の項目 → 既存の登録フォームの下書き（AIの読み取り結果と同じ形に写し、既存の正規化・マスター照合を通す。値はAIの出力のまま） */
@@ -88,7 +97,8 @@ export function draftFromProposal(p: Pick<ProposalRowForConfirm, "fields" | "sou
     is_lottery_announcement: true,
     chain_name: split.chain,
     store_name: split.store,
-    products: v("product") ? [{ name: v("product"), code: "", quantity: 1, unit: null }] : [],
+    // 1つの機会に複数の商品（「A／B」）: 商品ごとに分けて既存の商品マスターと照合する（1つの名前のまま写すと、存在しない商品として扱われ、仮の商品が増える）
+    products: productNames(v("product")).map((name) => ({ name, code: "", quantity: 1, unit: null })),
     apply_start: flex(v("apply_start")),
     apply_deadline: flex(v("deadline")),
     result_date: flex(v("result_at")),
@@ -135,6 +145,9 @@ export async function candidateItems(db: Db, householdId: string, candidateId: s
       const m = CONFIRM_NOTE.exec(x.note ?? "");
       if (m) confirmed.set(x.proposal_key, m[2]);
     }
+    // 新方式の自動の確定（auto-apply.ts。候補の draft.autoApply に項目ごとに記録。人の確定の記録とは分ける）
+    const cd = (await t("collection_candidates").select("draft").eq("household_id", householdId).eq("id", candidateId).maybeSingle()) as { data: { draft: { autoApply?: Record<string, { action?: string; lotteryId?: string }> } | null } | null };
+    for (const [k, s] of Object.entries(cd.data?.draft?.autoApply ?? {})) if ((s.action === "created" || s.action === "linked") && s.lotteryId && keys.includes(k) && !confirmed.has(k)) confirmed.set(k, s.lotteryId);
   }
   return { keys, confirmed };
 }
@@ -185,7 +198,7 @@ export async function recordConfirmation(db: Db, householdId: string, row: Pick<
 }
 
 /** 候補の確定の操作の排他（既存の貸し出しの列 lease_until・locked_by を短く使う）。取れなければ null（同時の操作・連打） */
-async function claimCandidate(db: Db, householdId: string, candidateId: string, who: string): Promise<(() => Promise<void>) | null> {
+export async function claimCandidate(db: Db, householdId: string, candidateId: string, who: string): Promise<(() => Promise<void>) | null> {
   const t = (n: string) => (db as unknown as Loose).from(n);
   const now = new Date();
   const until = new Date(now.getTime() + 120_000).toISOString();
