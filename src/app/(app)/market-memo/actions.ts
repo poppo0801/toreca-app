@@ -58,7 +58,7 @@ export async function loadMarketAction(profileId: string): Promise<R<{ data: Mar
 const cardInput = z.object({
   name: z.string().trim().min(1, "カード名を入力してください").max(80, "カード名は80文字以内で入力してください"),
   setName: z.string().trim().max(120, "収録セットは120文字以内で入力してください").default(""),
-  cardNumber: z.string().trim().max(20, "カード番号は20文字以内で入力してください").default(""),
+  cardNumber: z.string().trim().max(20, "商品コードは20文字以内で入力してください").default(""),
   rarity: z.string().trim().max(10, "レアリティは10文字以内で入力してください").default(""),
   note: z.string().trim().max(500, "補足は500文字以内で入力してください").default(""),
 });
@@ -102,7 +102,7 @@ export async function updateMarketCardAction(profileId: string, id: string, inpu
   const db = await ctx();
   if (!db) return fail("ログインが必要です");
   const { data, error } = await any(db).from("market_cards").update({ name: p.data.name, set_name: p.data.setName, card_number: p.data.cardNumber, rarity: p.data.rarity, note: p.data.note, updated_at: new Date().toISOString(), updated_by_profile_id: profileId }).eq("id", id).select("id");
-  if (error) return fail(error.code === "23505" ? "同じセット・番号・レアリティのカードがすでにあります" : mapError(error));
+  if (error) return fail(error.code === "23505" ? "同じセット・商品コード・レアリティのカードがすでにあります" : mapError(error));
   return data?.length === 1 ? { ok: true } : fail("対象が見つかりません");
 }
 

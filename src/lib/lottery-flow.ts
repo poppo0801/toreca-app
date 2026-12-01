@@ -142,6 +142,9 @@ export function wonPeriodRows(l: Pick<Lottery, "procedureSplit" | "procedureStar
 }
 
 /** 受取（または購入・受取共通）の期間 */
+/** 当選後の手続きが終わったか（受取済み・辞退）。当選タブ・通知の「未完了の当選」の判定に使う（2026-12） */
+export const isAwardClosed = (f: Application["fulfillment"]): boolean => f === "purchased" || f === "declined";
+
 export function receivePeriod(l: Pick<Lottery, "procedureSplit" | "procedureStart" | "procedureDeadline" | "receiveStart" | "receiveDeadline">): { start: FlexibleDate; deadline: FlexibleDate } {
   return l.procedureSplit ? { start: l.receiveStart ?? UNKNOWN, deadline: l.receiveDeadline ?? UNKNOWN } : { start: l.procedureStart, deadline: l.procedureDeadline };
 }
@@ -149,10 +152,11 @@ export function receivePeriod(l: Pick<Lottery, "procedureSplit" | "procedureStar
 /**
  * 当選後の進み具合（プロフィール単位）。
  * 分離していない抽選は購入・受取が同じ期間で「受取を記録」だけ。分離している抽選は 購入 → 受取 の順。
- * fulfillment: none=未手続き / procedure_done=購入手続き済み（受取待ち） / purchased=受取済み（完了）。
+ * fulfillment: none=未手続き / procedure_done=購入手続き済み（受取待ち） / purchased=受取済み（完了） / declined=辞退（完了扱い。2026-12）。
  */
 export function wonProgress(l: Lottery, app: Pick<Application, "fulfillment">, now: Date): WonProgress {
   if (app.fulfillment === "purchased") return { stage: "done", status: "done", action: null, deadline: UNKNOWN, label: "完了", swipeable: false };
+  if (app.fulfillment === "declined") return { stage: "done", status: "done", action: null, deadline: UNKNOWN, label: "辞退", swipeable: false };
   const split = hasSeparateSteps(l);
   const purchaseStage = split && app.fulfillment === "none";
   // 発送で受取の期間を登録していない場合、受取の期限は分からない（購入の期間を受取の期限として扱わない）

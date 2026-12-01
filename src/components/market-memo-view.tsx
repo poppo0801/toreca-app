@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { Loader2, Plus, Search, ShoppingBag } from "lucide-react";
+import Link from "next/link";
+import { History, Loader2, Plus, Search, ShoppingBag } from "lucide-react";
 import { recordEventAction } from "@/app/(app)/market-memo/daily-actions";
 import { CardIdentityFields } from "@/components/card-identity-fields";
 import { useExpansionMasters } from "@/components/use-expansion-masters";
@@ -211,7 +212,7 @@ function CardSheet({ card, data, profileId, today, cand, reload, onClose, initia
           <div className="min-w-0">
             <SheetTitle>{card.name}</SheetTitle>
             <SheetDescription id="market-desc" className="text-xs">
-              {cardLabel(card) || "セット・番号は未入力"}
+              {cardLabel(card) || "収録セット・商品コードは未入力"}
               {card.note ? ` ・ ${card.note}` : ""}
             </SheetDescription>
           </div>
@@ -516,7 +517,7 @@ export function MarketMemoView({ onSortChange }: { onSortChange?: (m: MarketSort
       <div className="sticky top-[var(--header-h)] z-20 -mx-3 -mt-1 flex items-center gap-1.5 border-b bg-background px-3 pb-1.5 pt-1 md:-mx-6 md:px-6" data-testid="market-toolbar">
         <div className="relative min-w-0 flex-1">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
-          <input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="カード名・セット・番号" aria-label="カードを検索" className="h-11 w-full rounded-md border bg-input pl-8 pr-2 text-sm" data-testid="market-search" />
+          <input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="カード名・セット・商品コード" aria-label="カードを検索" className="h-11 w-full rounded-md border bg-input pl-8 pr-2 text-sm" data-testid="market-search" />
         </div>
         <MarketSortButton
           sort={sort}
@@ -536,6 +537,12 @@ export function MarketMemoView({ onSortChange }: { onSortChange?: (m: MarketSort
         >
           <ShoppingBag className="size-4" aria-hidden="true" />
           {hiddenBought > 0 && <span className="absolute -right-1 -top-1 min-w-4 rounded-full bg-info px-1 text-[10px] font-bold leading-4 text-white">{hiddenBought}</span>}
+        </Button>
+        {/* 調査履歴（2026-12）: 系列・店舗を起点に過去の調査を確認・更新する */}
+        <Button asChild variant="outline" size="icon" className="size-11 shrink-0">
+          <Link href="/market-memo/history" aria-label="調査履歴（系列・店舗別）" data-testid="market-history">
+            <History className="size-4" aria-hidden="true" />
+          </Link>
         </Button>
         <Button className="size-11 shrink-0 p-0" onClick={() => setAdding(true)} aria-label="カードと価格を記録" data-testid="market-add">
           <Plus className="size-5" aria-hidden="true" />

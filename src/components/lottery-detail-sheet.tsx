@@ -20,7 +20,7 @@ import { ApplyStatusRow, DeadlineBadgeView, MyApplyButton } from "@/components/a
 import { markLabel, profileMarks, receptionState, resultNotice, type ReceptionLabel } from "@/lib/lottery-summary";
 import { OngoingOps } from "@/components/ongoing-ops";
 import { PastApplyRecorder } from "@/components/past-apply-recorder";
-import { WonRecordButtons } from "@/components/won-actions";
+import { DeclineControl, WonRecordButtons } from "@/components/won-actions";
 import { KIND_LABEL, kindOf, myApplication, wonProgress } from "@/lib/lottery-flow";
 import { useViewScope } from "@/components/user-scope";
 import { canOperateOwner, ownerIdOf, scopedApplications } from "@/lib/profile-link";
@@ -597,7 +597,11 @@ export function LotteryDetailSheet({ lottery, open, onOpenChange, officialBadge 
                         <span className="font-bold text-success">{wo?.label ?? ""}は当選</span>
                         <span className="ml-1.5 text-muted-foreground">{wonProgress(lottery, w, now).label}</span>
                       </span>
-                      <WonRecordButtons lottery={lottery} app={w} ownerLabel={wo && wo.id !== profile.id ? wo.label : undefined} />
+                      <span className="inline-flex shrink-0 items-center gap-1">
+                        {/* 当選の辞退（2026-12）: 詳細からだけ操作できる（一覧のカードには出さない） */}
+                        <DeclineControl app={w} ownerLabel={wo && wo.id !== profile.id ? wo.label : undefined} />
+                        <WonRecordButtons lottery={lottery} app={w} ownerLabel={wo && wo.id !== profile.id ? wo.label : undefined} />
+                      </span>
                     </div>
                   );
                 })}
@@ -968,7 +972,8 @@ export function ItemResultTags({ lottery, itemId, apps }: { lottery: Lottery; it
 /** 商品別の当落入力（B/C/D方式）。Cは当選1商品まで、Dは応募時に選んだ商品のみ。購入済みは変更不可。 */
 function ItemResultEditor({ lottery, app, ownerLabel }: { lottery: Lottery; app: Application; ownerLabel: string }) {
   const { data, actions } = useApp();
-  const locked = app.fulfillment === "purchased";
+  // 受取済み・辞退の当選は、商品別の当落を変更しない（辞退は取り消してから変更する）
+  const locked = app.fulfillment === "purchased" || app.fulfillment === "declined";
   const appliedIds = new Set(appliedItemsOf(lottery, app).ids);
   const items = lottery.multiMode === "choose_one" ? lottery.items.filter((i) => i.id === app.selectedItemId) : isPerItemApply(lottery) ? lottery.items.filter((i) => i.id && appliedIds.has(i.id)) : lottery.items;
   const wonId = Object.entries(app.itemResults).find(([, r]) => r === "won")?.[0];

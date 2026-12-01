@@ -39,7 +39,12 @@ export interface UsageRecord {
   refId: string;
   purchaseId?: string;
   purchaseItemId?: string | null;
+  /** シングルカードの明細に入力されたカード名など（2026-12: 表示名は共通の「シングルカード」。個別の名称は補足として残す） */
+  detail?: string;
 }
+
+/** シングルカードの共通の商品区分名（2026-12: 個別のカード名ごとではなく、まとめて管理・集計する） */
+export const SINGLE_CARD_LABEL = "シングルカード";
 
 const jstDate = (iso: string): string => new Date(new Date(iso).getTime() + 9 * 3600_000).toISOString().slice(0, 10);
 
@@ -103,7 +108,9 @@ export function buildUsageRecords(data: AppData): UsageRecord[] {
         source: "single_purchase",
         date: flexToJstDate(p.purchasedOn),
         productId: i.productId,
-        label: productFullName(data, i.productId, i.productLabel),
+        // 個別のカード名ではなく「シングルカード」にまとめる。既存のカード名は消さず、補足（detail）として残す
+        label: SINGLE_CARD_LABEL,
+        detail: ((name) => (name === SINGLE_CARD_LABEL || name === "商品未登録" ? undefined : name))(productFullName(data, i.productId, i.productLabel)),
         unit: "piece",
         quantity: i.quantity,
         packEquivalent: null,
@@ -252,10 +259,11 @@ export function usageTotals(records: UsageRecord[]): UsageTotal[] {
   const map = new Map<string, UsageTotal & { unknownBoxes: number }>();
   for (const r of records) {
     const single = r.kind === "single";
-    const key = r.productId ?? `label:${single ? "s" : "p"}:${r.label.normalize("NFKC").trim()}`;
+    // シングルカードは個別のカード名ごとにせず、1つの「シングルカード」にまとめる（合計枚数・合計金額。2026-12）
+    const key = single ? "single" : (r.productId ?? `label:p:${r.label.normalize("NFKC").trim()}`);
     let t = map.get(key);
     if (!t) {
-      t = { productId: r.productId, label: r.label.trim(), boxes: 0, packs: 0, directPacks: 0, sets: 0, singleQty: 0, packEquivalent: null, amount: 0, amountUnknown: 0, category: r.category, single, unknownBoxes: 0 };
+      t = { productId: single ? null : r.productId, label: single ? SINGLE_CARD_LABEL : r.label.trim(), boxes: 0, packs: 0, directPacks: 0, sets: 0, singleQty: 0, packEquivalent: null, amount: 0, amountUnknown: 0, category: r.category, single, unknownBoxes: 0 };
       map.set(key, t);
     }
     if (r.amount === null) t.amountUnknown++;

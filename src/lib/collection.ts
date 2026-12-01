@@ -28,7 +28,11 @@ export interface HoldingRow {
   quantity: number;
   acquiredOn: string | null;
   unitPriceYen: number | null;
+  /** 購入元の表示名（系列＋店舗の名称。旧データの自由記述もそのまま） */
   source: string;
+  /** 購入元の系列・店舗（マスター。2026-12）。旧データ・マスターに無いものは null（名称は source） */
+  chainId?: string | null;
+  storeId?: string | null;
   condition: string;
   note: string;
   purchaseId: string | null;

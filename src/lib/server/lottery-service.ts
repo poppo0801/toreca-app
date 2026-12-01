@@ -1382,14 +1382,18 @@ async function setResultCore(db: Db, applicationId: string, result: ResultStatus
 }
 
 /** 購入手続き済み／購入済み。購入済みは DB 関数が原子的・冪等に購入記録を1件だけ作る。 */
-export async function setFulfillment(db: Db, applicationId: string, fulfillment: FulfillmentStatus, actor: string | null): Promise<ServiceResult> {
+export async function setFulfillment(db: Db, applicationId: string, fulfillment: FulfillmentStatus, actor: string | null, quantities?: Record<string, number>): Promise<ServiceResult> {
   const f = z.enum(["procedure_done", "purchased"]).safeParse(fulfillment);
   if (!f.success || !uuid.safeParse(applicationId).success) return fail("リクエストが不正です");
+  // 実際に購入した数量（2026-12）: 抽選の商品の明細ID → 0〜9999 の整数。上限（抽選の数量）・対象の明細の確認は DB 関数が行う
+  const q = quantities === undefined ? null : z.record(z.uuid(), z.number().int().min(0).max(9999)).safeParse(quantities);
+  if (q && !q.success) return fail("購入数量が正しくありません");
   const denied = await applicationAccessError(db, actor, applicationId);
   if (denied) return fail(denied);
   if (f.data === "purchased") {
-    const { error } = await db.rpc("mark_purchased", { p_application_id: applicationId, p_actor: actor as string });
-    return error ? fail(mapDbError(error)) : ok(undefined);
+    const { error } = await (db as unknown as { rpc: (n: string, a: object) => Promise<{ error: { code?: string; message: string } | null }> }).rpc("mark_purchased", { p_application_id: applicationId, p_actor: actor as string, ...(q?.success ? { p_quantities: q.data } : {}) });
+    if (error && error.code === "22023" && String(error.message).includes("invalid quantities")) return fail("購入数量が正しくありません（抽選の数量以下で、1つ以上の商品を購入した数量にしてください）");
+    return error ? fail(mapDbError(error as never)) : ok(undefined);
   }
   const { data, error } = await db
     .from("applications")
@@ -1401,6 +1405,30 @@ export async function setFulfillment(db: Db, applicationId: string, fulfillment:
     .maybeSingle();
   if (error) return fail(mapDbError(error));
   return ok(void data);
+}
+
+/**
+ * 当選の辞退（2026-12）。当選・未受取の応募だけ。受取状態を declined にし、購入記録・収支は作らない。
+ * 辞退の記録（応募・抽選・系列・店舗・辞退した利用者・操作した人・日時）を award_declines に残す（次回以降のペナルティの確認のため履歴を保持）。
+ */
+export async function declineAward(db: Db, applicationId: string, actor: string | null): Promise<ServiceResult> {
+  if (!uuid.safeParse(applicationId).success) return fail("リクエストが不正です");
+  const denied = await applicationAccessError(db, actor, applicationId);
+  if (denied) return fail(denied);
+  const { error } = await (db as unknown as { rpc: (n: string, a: object) => Promise<{ error: { code?: string; message: string } | null }> }).rpc("decline_award", { p_application_id: applicationId, p_actor: actor });
+  if (!error) return ok(undefined);
+  if (error.code === "23514") return fail("受取（購入）を記録済みの当選は辞退にできません。購入履歴から修正してください");
+  if (error.code === "22023") return fail("当選していない応募は辞退にできません");
+  return fail(mapDbError(error as never));
+}
+
+/** 辞退の取り消し（誤操作の修正）。受取状態を辞退の前に戻す。辞退の記録は消さず、取り消した日時を残す */
+export async function undoDeclineAward(db: Db, applicationId: string, actor: string | null): Promise<ServiceResult> {
+  if (!uuid.safeParse(applicationId).success) return fail("リクエストが不正です");
+  const denied = await applicationAccessError(db, actor, applicationId);
+  if (denied) return fail(denied);
+  const { error } = await (db as unknown as { rpc: (n: string, a: object) => Promise<{ error: { code?: string; message: string } | null }> }).rpc("undo_award_decline", { p_application_id: applicationId, p_actor: actor });
+  return error ? fail(mapDbError(error as never)) : ok(undefined);
 }
 
 /**
@@ -1563,6 +1591,11 @@ export async function setAppliedStore(db: Db, applicationId: string, store: Appl
 }
 
 export async function setResult(db: Db, applicationId: string, result: ResultStatus, actor: string | null): Promise<ServiceResult> {
+  // 辞退した当選（2026-12）は、辞退を取り消してから結果を変える（辞退の記録と当落を食い違わせない）
+  if (result !== "won" && uuid.safeParse(applicationId).success) {
+    const { data: cur } = await db.from("applications").select("fulfillment_status").eq("id", applicationId).maybeSingle();
+    if (cur?.fulfillment_status === "declined") return fail("辞退した当選です。結果を変更するときは、抽選の詳細で辞退を取り消してください");
+  }
   const r = await setResultCore(db, applicationId, result, actor);
   if (r.ok && result === "won") {
     const lid = await lotteryOfApplication(db, applicationId);

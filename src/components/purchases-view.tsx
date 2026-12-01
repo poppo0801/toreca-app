@@ -254,6 +254,7 @@ export function PurchasesView() {
                   </span>
                   <span className="block truncate text-[11px] text-muted-foreground" data-testid="purchase-source">
                     {SOURCE_TAG[r.source]}
+                    {r.detail && ` ・ ${r.detail}`}
                     {r.profileId && ` ・ ${data.profiles.find((p) => p.id === r.profileId)?.label ?? ""}`}
                   </span>
                 </span>

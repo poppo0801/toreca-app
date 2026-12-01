@@ -768,6 +768,7 @@ export function planLotteries(read: ReadLottery, snap: LotterySnapshot, decision
           if (!p.ok) badA("購入手続き状況", p.message);
           else if (p.value !== (curApp?.fulfillment ?? "none")) {
             if (p.value === "purchased") badA("購入手続き状況", "「購入済み」は購入記録を作る操作で行うため、取り込みでは設定できません");
+            else if (p.value === "declined" || curApp?.fulfillment === "declined") badA("購入手続き状況", "辞退は抽選の詳細画面の操作で行うため、取り込みでは変更できません");
             else if (p.value === "none" && curApp?.fulfillment === "purchased") badA("購入手続き状況", "購入済みの応募は、取り込みで戻せません");
             else op.fulfillment = p.value;
           }

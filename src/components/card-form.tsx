@@ -11,6 +11,8 @@ import type { CardExtraction, CardField } from "@/lib/ai/card-provider";
 import { useApp } from "@/components/app-provider";
 import { packForSetCode } from "@/lib/product-pack";
 import { conditionOptions } from "@/lib/card-condition";
+import { ChainStoreFields } from "@/components/chain-store-fields";
+import { sourceFields, sourceValueOf, type SourceValue } from "@/lib/holding-source";
 import { matchCard, type CardRow, type CardSummaryRow } from "@/lib/collection";
 import { parseYen } from "@/lib/collection-input";
 import { sha256Hex, shrinkToJpeg } from "@/lib/client-image";
@@ -80,7 +82,8 @@ export function CardFormDialog({ open, onOpenChange, mode, cards, actor, onSaved
     qty: String(prefill?.quantity ?? 1),
     price: prefill?.unitPrice != null ? String(prefill.unitPrice) : "",
     date: prefill?.acquiredOn ?? "",
-    source: prefill?.source ?? "",
+    // 購入元: 系列＋店舗（マスターから選択・自由入力も可。2026-12）
+    place: sourceValueOf({ source: prefill?.source ?? "" }, { chains: [], stores: [] }) as SourceValue,
     condition: "A",
     note: "",
   });
@@ -169,7 +172,7 @@ export function CardFormDialog({ open, onOpenChange, mode, cards, actor, onSaved
         img = { imagePath: up.imagePath, thumbPath: up.thumbPath, sha: up.sha256 };
       }
       const card = { ...f, imagePath: img?.imagePath ?? base?.imagePath ?? "", thumbPath: img?.thumbPath ?? base?.thumbPath ?? "", imageSha: img?.sha ?? base?.imageSha ?? "", analysisRunId: ai.runId ?? base?.analysisRunId ?? null, productId: null, sourceUrl: base?.sourceUrl ?? "" };
-      const holding = { quantity: qty, acquiredOn: h.date, unitPriceYen: price, source: h.source, condition: h.condition, note: h.note, purchaseId: prefill?.purchaseId ?? null };
+      const holding = { quantity: qty, acquiredOn: h.date, unitPriceYen: price, ...sourceFields(h.place), condition: h.condition, note: h.note, purchaseId: prefill?.purchaseId ?? null };
       const res = edit
         ? await updateCardAction(edit.id, card, actor)
         : holdingOnly
@@ -332,10 +335,6 @@ export function CardFormDialog({ open, onOpenChange, mode, cards, actor, onSaved
                     <input type="date" value={h.date} onChange={(e) => setH({ ...h, date: e.target.value })} className={field} aria-label="購入日" />
                   </label>
                   <label className="text-sm">
-                    <span className="text-[13px]">購入元</span>
-                    <input value={h.source} onChange={(e) => setH({ ...h, source: e.target.value })} className={field} aria-label="購入元" maxLength={60} />
-                  </label>
-                  <label className="text-sm">
                     <span className="text-[13px]">状態</span>
                     <select value={h.condition} onChange={(e) => setH({ ...h, condition: e.target.value })} className={field} aria-label="状態" data-testid="holding-condition">
                       {conditionOptions(h.condition).map((o) => (
@@ -346,6 +345,8 @@ export function CardFormDialog({ open, onOpenChange, mode, cards, actor, onSaved
                     </select>
                   </label>
                 </div>
+                {/* 購入元（系列＋店舗）。支出・BOX登録と同じ選択部品 */}
+                <ChainStoreFields value={h.place} onChange={(place) => setH({ ...h, place })} chainLabel="購入元の系列" storeLabel="購入元の店舗" />
                 <label className="block text-sm">
                   <span className="text-[13px]">備考</span>
                   <input value={h.note} onChange={(e) => setH({ ...h, note: e.target.value })} className={field} aria-label="備考" maxLength={500} />

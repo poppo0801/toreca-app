@@ -29,6 +29,10 @@ export interface DailyRecord {
   lastConfirmedOn?: string;
   /** すでに購入済み（151図鑑の収集カード・相場調査メモの購入記録がある） */
   purchased?: boolean;
+  /** 151図鑑の記録のポケモン（図鑑番号）。調査履歴からの価格の更新に使う（2026-12） */
+  dexNo?: number;
+  /** 相場調査メモの記録のカードID。調査履歴からの価格の更新に使う（2026-12） */
+  cardId?: string;
 }
 export interface DailyRef {
   source: DailySource;

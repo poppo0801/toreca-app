@@ -46,7 +46,7 @@ export function MarketCompareSheet({ card, onClose }: { card: { cardName: string
           <div className="min-w-0">
             <SheetTitle>{card.cardName}</SheetTitle>
             <SheetDescription id="compare-desc" className="text-xs">
-              {[card.setName, card.cardNumber, card.rarity].filter(Boolean).join(" ・ ") || "セット・番号は未入力"} の店舗別価格
+              {[card.setName, card.cardNumber, card.rarity].filter(Boolean).join(" ・ ") || "収録セット・商品コードは未入力"} の店舗別価格
             </SheetDescription>
           </div>
         </div>

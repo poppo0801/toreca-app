@@ -58,7 +58,7 @@ function MarketReviewView() {
       )}
       {cards && cards.length === 0 && (
         <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground" data-testid="review-empty">
-          番号・収録セット・レアリティが未入力のカードはありません。
+          商品コード・収録セット・レアリティが未入力のカードはありません。
         </p>
       )}
       <ul className="space-y-2">
@@ -76,7 +76,7 @@ function ReviewItem({ card, known, profileId, onSaved }: { card: IncompleteCard;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const changed = v.setName.trim() !== card.setName || v.cardNumber.trim() !== card.cardNumber || v.rarity.trim() !== card.rarity;
-  const missing = [!card.setName && "収録セット", !card.cardNumber && "番号", !card.rarity && "レア"].filter(Boolean).join("・");
+  const missing = [!card.setName && "収録セット", !card.cardNumber && "商品コード", !card.rarity && "レア"].filter(Boolean).join("・");
   return (
     <li className="space-y-2 rounded-xl border bg-card p-2.5" data-testid="review-item">
       <div className="flex items-baseline justify-between gap-2">

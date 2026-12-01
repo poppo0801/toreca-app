@@ -228,7 +228,7 @@ export function PriceForm({
       </div>
       <div className="text-sm">
         <span className="text-[13px] font-medium">状態ランク</span>
-        <div role="radiogroup" aria-label="状態ランク" className="mt-0.5 grid grid-cols-5 gap-1" data-testid="price-rank">
+        <div role="radiogroup" aria-label="状態ランク" className="mt-0.5 grid grid-cols-6 gap-1" data-testid="price-rank">
           {RANKS.map((r) => (
             <button key={r} type="button" role="radio" aria-checked={v.condition === r} onClick={() => set("condition", r)} className={cn("min-h-10 rounded-md border text-sm font-bold", v.condition === r ? "border-primary bg-primary text-primary-foreground" : "text-muted-foreground")}>
               {r}
@@ -238,7 +238,7 @@ export function PriceForm({
       </div>
       {multi &&
         extra.map((x, i) => (
-          // 2件目以降も、最初の登録と同じ順序（価格 → 状態ランク）・同じ S・A・B・C・D のボタン選択式（プルダウンは使わない）
+          // 2件目以降も、最初の登録と同じ順序（価格 → 状態ランク）・同じ S・A・B・C・D・不明 のボタン選択式（プルダウンは使わない）
           <div key={i} className="space-y-1" data-testid="price-extra-row">
             <div className="grid grid-cols-[1fr_auto] items-center gap-1.5">
               <input value={x.price} onChange={(e) => setExtra((l) => l.map((y, j) => (j === i ? { ...y, price: e.target.value } : y)))} inputMode="numeric" className={field} placeholder="価格（円）" aria-label={`追加の価格${i + 1}行目の価格`} data-testid="price-extra-yen" />
@@ -246,7 +246,7 @@ export function PriceForm({
                 削除
               </Button>
             </div>
-            <div role="radiogroup" aria-label={`追加の価格${i + 1}行目の状態ランク`} className="grid grid-cols-5 gap-1" data-testid="price-extra-rank">
+            <div role="radiogroup" aria-label={`追加の価格${i + 1}行目の状態ランク`} className="grid grid-cols-6 gap-1" data-testid="price-extra-rank">
               {RANKS.map((r) => (
                 <button
                   key={r}

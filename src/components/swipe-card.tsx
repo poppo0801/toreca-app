@@ -16,6 +16,8 @@ import { classifyAxis, commitDirection, pullOffset, SWIPE, type SwipeDirection }
 import { leavesTabOnCommit, OP_META, opFor, planSwipe, type SwipeOp, type SwipeTone } from "@/lib/swipe-actions";
 import { readPref } from "@/services/local-device-store";
 import { ItemPickerDialog } from "@/components/item-picker-dialog";
+import { ReceiveQuantityDialog } from "@/components/receive-quantity-dialog";
+import { needsQuantityInput, receiveTargets } from "@/lib/receive-quantity";
 import { cn } from "@/lib/utils";
 import type { Lottery } from "@/types/domain";
 
@@ -38,7 +40,7 @@ function useSwipeEnabled(): boolean {
 }
 
 interface PendingDialog {
-  kind: "confirm" | "choose-item" | "choose-items" | "choose-store" | "choose-fulfillment";
+  kind: "confirm" | "choose-item" | "choose-items" | "choose-store" | "choose-fulfillment" | "receive-qty";
   op?: SwipeOp;
 }
 
@@ -164,6 +166,11 @@ export function SwipeCard({ lottery, tab, children }: { lottery: Lottery; tab: T
         case "open-detail":
           return toast.show({ message: plan.message, tone: "error" });
         case "run": {
+          // 受取: 実際に購入した数量の入力が要る抽選（2BOX以上・パック単位・複数商品。2026-12）は、数量を入れてから記録する
+          if (plan.op === "receive") {
+            const mine = myApplication(data, lottery.id, profile.id);
+            if (mine && needsQuantityInput(receiveTargets(lottery, mine))) return setDialog({ kind: "receive-qty" });
+          }
           // 今のタブから外れる操作: 指を離した位置から同じ向きへカードが画面外まで滑り、保存を待たずに下のカードが詰まる（★の退出と共通）。
           // 保存に失敗したら、カードを元の位置へ戻す。外れなかった場合（絞り込みで残るなど）も戻る
           const leaves = leavesTabOnCommit(plan.op, tab);
@@ -315,10 +322,13 @@ function SwipeDialogs({ lottery, dialog, onClose, onRun, onRunWait }: { lottery:
   const [busy, setBusy] = useState(false);
   const mine = myApplication(data, lottery.id, profile.id);
 
-  const record = async (to: "procedure_done" | "purchased") => {
+  const [qty, setQty] = useState(false);
+  const record = async (to: "procedure_done" | "purchased", quantities?: Record<string, number>) => {
     if (!mine || busy) return;
+    // 受取で数量の入力が要る抽選は、数量の入力へ進む（2026-12）
+    if (to === "purchased" && !quantities && needsQuantityInput(receiveTargets(lottery, mine))) return setQty(true);
     setBusy(true);
-    const r = await actions.setFulfillment(mine.id, to);
+    const r = quantities ? await actions.setFulfillment(mine.id, to, quantities) : await actions.setFulfillment(mine.id, to);
     setBusy(false);
     onClose();
     // 購入と受取が分かれている抽選は、ダイアログで確認してから確定する（通常のUndo猶予は設けない）
@@ -368,7 +378,22 @@ function SwipeDialogs({ lottery, dialog, onClose, onRun, onRunWait }: { lottery:
             else return { ok: false, error: "応募を記録できませんでした。もう一度お試しください" };
           }}
         />}
-      <Dialog open={dialog?.kind === "choose-fulfillment"} onOpenChange={(o) => !o && onClose()}>
+      {(dialog?.kind === "receive-qty" || qty) && mine && (
+        <ReceiveQuantityDialog
+          targets={receiveTargets(lottery, mine)}
+          ownerLabel={profile.label}
+          onClose={() => {
+            setQty(false);
+            onClose();
+          }}
+          onSubmit={async (q) => {
+            setQty(false);
+            await record("purchased", q);
+            return null;
+          }}
+        />
+      )}
+      <Dialog open={dialog?.kind === "choose-fulfillment" && !qty} onOpenChange={(o) => !o && onClose()}>
         <DialogContent>
           <DialogTitle>何を記録しますか？</DialogTitle>
           <DialogDescription>この抽選は購入手続きと受取が分かれています。{profile.label}の分を記録します（この操作は確認後に確定し、スワイプでは元に戻せません）。</DialogDescription>

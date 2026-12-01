@@ -39,8 +39,14 @@ export class InMemoryRepository implements LotteryRepository {
   async setResult(actorId: string, applicationId: string, result: Parameters<typeof m.setResult>[3]) {
     return this.apply((d) => m.setResult(d, actorId, applicationId, result, new Date()));
   }
-  async setFulfillment(actorId: string, applicationId: string, fulfillment: Parameters<typeof m.setFulfillment>[3]) {
-    return this.apply((d) => m.setFulfillment(d, actorId, applicationId, fulfillment, new Date()));
+  async setFulfillment(actorId: string, applicationId: string, fulfillment: Parameters<typeof m.setFulfillment>[3], quantities?: Record<string, number>) {
+    return this.apply((d) => m.setFulfillment(d, actorId, applicationId, fulfillment, new Date(), quantities));
+  }
+  async declineAward(actorId: string, applicationId: string) {
+    return this.apply((d) => m.declineAward(d, actorId, applicationId, new Date()));
+  }
+  async undoDeclineAward(actorId: string, applicationId: string) {
+    return this.apply((d) => m.undoDeclineAward(d, actorId, applicationId, new Date()));
   }
   async revertFulfillment(actorId: string, applicationId: string, to: "none" | "procedure_done") {
     return this.apply((d) => m.revertFulfillment(d, actorId, applicationId, to, new Date()));

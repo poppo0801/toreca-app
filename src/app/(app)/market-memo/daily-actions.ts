@@ -51,16 +51,18 @@ export async function loadStoreHistoryAction(): Promise<R<{ records: HistoryReco
 }
 
 /** 記録（両方の記録元）を DailyRecord にする。状態（完売・最終確認日）は asOf までの事象で決める。purchased は購入済みの記録 */
-async function toRecords(db: Db, zRows: Row[], mRows: Row[], asOf: string): Promise<R<{ records: DailyRecord[] }>> {
+async function toRecords(db: Db, zRows: Row[], mRows: Row[], asOf: string, opts: { all?: boolean } = {}): Promise<R<{ records: DailyRecord[] }>> {
   const zIds = zRows.map((r) => s(r.id));
   const mIds = mRows.map((r) => s(r.id));
   const cardIds = [...new Set(mRows.map((r) => s(r.card_id)))];
+  // all: 全ての記録が対象（調査履歴）。ID の一覧で絞らず、世帯の全件を読む（ID が多いと要求が長くなりすぎるため）
+  const all = !!opts.all;
   const [ez, em, bz, bm, cards] = await Promise.all([
-    zIds.length ? any(db).from("market_price_events").select("*").in("zukan_price_id", zIds).order("created_at").limit(50000) : { data: [], error: null },
-    mIds.length ? any(db).from("market_price_events").select("*").in("market_price_id", mIds).order("created_at").limit(50000) : { data: [], error: null },
-    zIds.length ? any(db).from("zukan_cards").select("price_record_id").in("price_record_id", zIds) : { data: [], error: null },
-    mIds.length ? any(db).from("market_purchases").select("price_id").in("price_id", mIds) : { data: [], error: null },
-    cardIds.length ? any(db).from("market_cards").select("id,name,set_name,card_number,rarity").in("id", cardIds) : { data: [], error: null },
+    all ? any(db).from("market_price_events").select("*").not("zukan_price_id", "is", null).order("created_at").limit(50000) : zIds.length ? any(db).from("market_price_events").select("*").in("zukan_price_id", zIds).order("created_at").limit(50000) : { data: [], error: null },
+    all ? any(db).from("market_price_events").select("*").not("market_price_id", "is", null).order("created_at").limit(50000) : mIds.length ? any(db).from("market_price_events").select("*").in("market_price_id", mIds).order("created_at").limit(50000) : { data: [], error: null },
+    all ? any(db).from("zukan_cards").select("price_record_id").not("price_record_id", "is", null).limit(50000) : zIds.length ? any(db).from("zukan_cards").select("price_record_id").in("price_record_id", zIds) : { data: [], error: null },
+    all ? any(db).from("market_purchases").select("price_id").limit(50000) : mIds.length ? any(db).from("market_purchases").select("price_id").in("price_id", mIds) : { data: [], error: null },
+    all ? any(db).from("market_cards").select("id,name,set_name,card_number,rarity").limit(20000) : cardIds.length ? any(db).from("market_cards").select("id,name,set_name,card_number,rarity").in("id", cardIds) : { data: [], error: null },
   ]);
   if (ez.error || em.error || bz.error || bm.error || cards.error) return fail("読み込めませんでした");
   const events = indexEvents(toPriceEvents([...(ez.data ?? []), ...(em.data ?? [])]));
@@ -69,12 +71,12 @@ async function toRecords(db: Db, zRows: Row[], mRows: Row[], asOf: string): Prom
   const records: DailyRecord[] = [
     ...zRows.map((r): DailyRecord => {
       const st = statusOf({ surveyedOn: s(r.surveyed_on) }, events.get(`zukan:${s(r.id)}`), asOf);
-      return { source: "zukan", id: s(r.id), cardName: s(r.card_name), setName: s(r.set_name), cardNumber: s(r.card_number), rarity: s(r.rarity), chainName: s(r.chain_name), storeName: s(r.store_name), condition: s(r.condition), priceYen: Number(r.price_yen), note: s(r.note), createdAt: s(r.created_at), surveyedOn: s(r.surveyed_on), soldOut: st.soldOut, lastConfirmedOn: st.lastConfirmedOn, purchased: bought.has(`zukan:${s(r.id)}`) };
+      return { source: "zukan", id: s(r.id), cardName: s(r.card_name), setName: s(r.set_name), cardNumber: s(r.card_number), rarity: s(r.rarity), chainName: s(r.chain_name), storeName: s(r.store_name), condition: s(r.condition), priceYen: Number(r.price_yen), note: s(r.note), createdAt: s(r.created_at), surveyedOn: s(r.surveyed_on), soldOut: st.soldOut, lastConfirmedOn: st.lastConfirmedOn, purchased: bought.has(`zukan:${s(r.id)}`), dexNo: Number(r.dex_no) || undefined };
     }),
     ...mRows.map((r): DailyRecord => {
       const c = cmap.get(s(r.card_id)) ?? {};
       const st = statusOf({ surveyedOn: s(r.surveyed_on) }, events.get(`market:${s(r.id)}`), asOf);
-      return { source: "market", id: s(r.id), cardName: s(c.name), setName: s(c.set_name), cardNumber: s(c.card_number), rarity: s(c.rarity), chainName: s(r.chain_name), storeName: s(r.store_name), condition: s(r.condition), priceYen: Number(r.price_yen), note: s(r.memo), createdAt: s(r.created_at), surveyedOn: s(r.surveyed_on), soldOut: st.soldOut, lastConfirmedOn: st.lastConfirmedOn, purchased: bought.has(`market:${s(r.id)}`) };
+      return { source: "market", id: s(r.id), cardName: s(c.name), setName: s(c.set_name), cardNumber: s(c.card_number), rarity: s(c.rarity), chainName: s(r.chain_name), storeName: s(r.store_name), condition: s(r.condition), priceYen: Number(r.price_yen), note: s(r.memo), createdAt: s(r.created_at), surveyedOn: s(r.surveyed_on), soldOut: st.soldOut, lastConfirmedOn: st.lastConfirmedOn, purchased: bought.has(`market:${s(r.id)}`), cardId: s(r.card_id) || undefined };
     }),
   ];
   return { ok: true, records };
@@ -119,6 +121,21 @@ export async function loadDailyAction(day: string): Promise<R<{ data: DailyData 
   if (!r.ok) return r;
   const planned = (mk.data ?? []).flatMap((x: Row) => [x.zukan_price_id ? `zukan:${s(x.zukan_price_id)}` : null, x.market_price_id ? `market:${s(x.market_price_id)}` : null]).filter((x: string | null): x is string => !!x);
   return { ok: true, data: { today, day, records: dropDuplicateConfirmations(r.records, day), planned } };
+}
+
+/**
+ * 系列・店舗別の調査履歴（2026-12）の元データ: 151図鑑・相場調査メモの全ての価格記録（状態は今日時点）。
+ * 調査履歴の専用データは作らず、既存の価格記録をそのまま使う（絞り込み・前回との比較・並び替えはクライアントの純関数）。
+ */
+export async function loadSurveyHistoryAction(): Promise<R<{ data: { today: string; records: DailyRecord[] } }>> {
+  const db = await ctx();
+  if (!db) return fail("ログインが必要です");
+  const today = jstDay(new Date());
+  const [z1, m1] = await Promise.all([any(db).from("zukan_price_records").select("*").order("created_at").limit(10000), any(db).from("market_prices").select("*").order("created_at").limit(10000)]);
+  if (z1.error || m1.error) return fail("読み込めませんでした");
+  const r = await toRecords(db, z1.data ?? [], m1.data ?? [], today, { all: true });
+  if (!r.ok) return r;
+  return { ok: true, data: { today, records: r.records } };
 }
 
 export interface CompareData {

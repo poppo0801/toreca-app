@@ -361,7 +361,8 @@ export interface Management {
 }
 
 export type ResultStatus = "pending" | "won" | "lost" | "unknown";
-export type FulfillmentStatus = "none" | "procedure_done" | "purchased";
+/** none=未手続き / procedure_done=購入手続き済み / purchased=受取済み / declined=当選を辞退（2026-12。購入記録・収支は作らない。辞退の記録は award_declines に残る） */
+export type FulfillmentStatus = "none" | "procedure_done" | "purchased" | "declined";
 
 /** 応募記録 = 抽選 × サービスアカウント（一意） */
 export interface Application {

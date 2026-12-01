@@ -6,6 +6,8 @@ vi.mock("@/app/(app)/collection/actions", () => ({ addHoldingAction: async () =>
 vi.mock("@/components/app-provider", () => ({
   useApp: () => ({
     data: {
+      chains: [],
+      stores: [],
       products: [
         { id: "p1", officialName: "ステラミラクル", code: "SV7", archived: false },
         { id: "p2", officialName: "テラスタルフェスex", code: "SV8a", archived: false },

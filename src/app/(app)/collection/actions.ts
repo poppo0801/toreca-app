@@ -2,7 +2,7 @@
 
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { isAllowedCondition } from "@/lib/card-condition";
+import { CONDITION_ERROR, isAllowedCondition } from "@/lib/card-condition";
 import { cardInputSchema, holdingInputSchema, priceInputSchema, type CardInput, type HoldingInput, type PriceInput } from "@/lib/collection-input";
 import type { CardRow, OrderRow, FavoriteRow, HoldingRow, MarketPriceRow, MarketStatusRow, PriceRow } from "@/lib/collection";
 import { DEFAULT_MULTIPLIERS, validateMultipliers, type ConditionMultipliers } from "@/lib/condition-value";
@@ -104,6 +104,8 @@ export async function loadCollectionAction(): Promise<R<{ data: CollectionData }
       acquiredOn: (r.acquired_on as string) ?? null,
       unitPriceYen: (r.unit_price_yen as number) ?? null,
       source: r.source as string,
+      chainId: (r.chain_id as string) ?? null,
+      storeId: (r.store_id as string) ?? null,
       condition: r.condition as string,
       note: r.note as string,
       purchaseId: (r.purchase_id as string) ?? null,
@@ -181,6 +183,8 @@ const holdingRow = (h: z.output<typeof holdingInputSchema>) => ({
   acquired_on: h.acquiredOn || null,
   unit_price_yen: h.unitPriceYen,
   source: h.source,
+  chain_id: h.chainId,
+  store_id: h.storeId,
   condition: h.condition,
   note: h.note,
   purchase_id: h.purchaseId,
@@ -210,7 +214,7 @@ export async function saveCardAction(input: { cardId: string | null; card: CardI
   if (!db) return fail("ログインが必要です");
   const holding = input.holding ? holdingInputSchema.safeParse(input.holding) : null;
   if (holding && !holding.success) return fail(holding.error.issues[0]?.message ?? "入力内容を確認してください");
-  if (holding?.success && !isAllowedCondition(holding.data.condition)) return fail("状態は A+・A・B+・B・C から選んでください");
+  if (holding?.success && !isAllowedCondition(holding.data.condition)) return fail(CONDITION_ERROR);
   let card: z.output<typeof cardInputSchema> | null = null;
   if (input.cardId === null) {
     const p = cardInputSchema.safeParse(input.card);
@@ -259,7 +263,7 @@ export async function updateHoldingAction(holdingId: string, input: HoldingInput
   if (!db) return fail("ログインが必要です");
   // 状態は5段階のみ。ただし、いま保存されている旧表記のままなら（選び直すまで）そのまま残せる
   const cur = await any(db).from("card_holdings").select("condition").eq("id", holdingId).is("archived_at", null).maybeSingle();
-  if (!isAllowedCondition(p.data.condition, (cur.data?.condition as string | undefined) ?? null)) return fail("状態は A+・A・B+・B・C から選んでください");
+  if (!isAllowedCondition(p.data.condition, (cur.data?.condition as string | undefined) ?? null)) return fail(CONDITION_ERROR);
   const { error } = await any(db).from("card_holdings").update({ ...holdingRow(p.data), updated_by_profile_id: actor }).eq("id", holdingId).is("archived_at", null);
   return error ? fail(mapError(error)) : { ok: true };
 }

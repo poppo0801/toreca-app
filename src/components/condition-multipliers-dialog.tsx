@@ -54,7 +54,7 @@ export function ConditionMultipliersDialog({ open, onOpenChange, value, onSaved 
             </li>
           ))}
         </ul>
-        <p className="mt-2 text-[11px] text-muted-foreground">A+・AはA、B+・BはB、CはCとして計算します。状態が未設定のカードはA（補正なし）です。</p>
+        <p className="mt-2 text-[11px] text-muted-foreground">状態S・AはA、B・CはB、DはCとして計算します。状態が未設定のカードはA（補正なし）です。</p>
         {error && (
           <p role="alert" className="mt-2 text-sm text-danger">
             {error}

@@ -17,6 +17,7 @@ import { Sheet, SheetBody, SheetContent, SheetDescription, SheetTitle } from "@/
 import { cardKeyOf } from "@/lib/zukan/daily";
 import { dexLabel, pokemonOf } from "@/lib/zukan/pokemon151";
 import type { ZukanPriceRecord } from "@/lib/zukan/rows";
+import { pricedCardChoices, type PricedCardChoice } from "@/lib/zukan/zukan";
 import { ACQUIRE_LABEL, completeSetFromNumber, type PriceInput, DEFAULT_RARITY, DEX_STATUS_LABEL, dexStatus, numberOptions, parseAmount, RANKS, resolveAcquire, setOptions, zukanRows, zukanStats, type AcquireMethod, type DexStatus, type KnownCard, type ZukanCard, type ZukanFilter, type ZukanSort } from "@/lib/zukan/zukan";
 import { cn } from "@/lib/utils";
 
@@ -92,7 +93,7 @@ function CardEditor({ initial, pokemonName, today, onSubmit, onCancel }: { initi
       </label>
       <div className="grid grid-cols-3 gap-2">
         <label className="col-span-2 block text-sm">
-          <span className="text-[13px] font-medium">カード番号</span>
+          <span className="text-[13px] font-medium">商品コード</span>
           <input value={f.cardNumber} onChange={(e) => set("cardNumber", e.target.value)} className={field} maxLength={20} autoComplete="off" />
         </label>
         <label className="block text-sm">
@@ -188,12 +189,43 @@ function CardDetailFields({ v, onChange, known }: { v: CardInfo; onChange: (v: C
   return <CardIdentityFields v={v} onChange={(x) => onChange({ ...v, ...x })} known={known} masters={masters} ids={{ set: "price-card-set", number: "price-card-number", rarity: "price-card-rarity", setList: "zukan-set-options" }} />;
 }
 
+/**
+ * 既存のカードから選ぶ（151図鑑の入力補助・2026-12）。そのポケモンに相場調査記録のカードが複数種類あるとき、選んだカードの
+ * 商品コード・収録パック・レアリティをまとめて入力する（価格・状態・店舗は対象外。入力後も手で変えられる）。
+ */
+function KnownCardChips({ choices, value, onPick }: { choices: PricedCardChoice[]; value: CardInfo; onPick: (c: PricedCardChoice) => void }) {
+  const same = (c: PricedCardChoice) => c.setName === value.setName.trim() && c.cardNumber === value.cardNumber.trim() && c.rarity === value.rarity.trim();
+  return (
+    <div className="space-y-1" data-testid="known-card-chips">
+      <span className="text-[13px] font-medium">記録済みのカードから選ぶ</span>
+      <div className="flex flex-wrap gap-1">
+        {choices.map((c) => (
+          <button
+            key={`${c.setName}|${c.cardNumber}|${c.rarity}`}
+            type="button"
+            onClick={() => onPick(c)}
+            aria-pressed={same(c)}
+            className={cn("min-h-9 max-w-full rounded-full border px-2.5 text-left text-xs", same(c) ? "border-primary bg-primary text-primary-foreground" : "bg-input")}
+            data-testid="known-card-chip"
+          >
+            <b>{c.cardNumber || "コードなし"}</b>
+            {c.rarity ? ` ${c.rarity}` : ""}
+            {c.setName ? <span className="ml-1 opacity-80">{c.setName}</span> : null}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 /** ポケモン1匹の詳細（収集カード・価格調査） */
 function PokemonSheet({ no, data, profileId, today, reload, onClose, status, rareMissing, onToggleRare, initialEditId }: { initialEditId?: string; no: number; data: ZukanData; profileId: string; today: string; reload: () => Promise<void>; onClose: () => void; status: DexStatus; rareMissing: boolean; onToggleRare: () => Promise<string | null> }) {
   const [flagError, setFlagError] = useState<string | null>(null);
   const p = pokemonOf(no)!;
   const cards = data.cards.filter((c) => c.dexNo === no);
   const prices = data.prices.filter((r) => r.dexNo === no);
+  // そのポケモンの既存の相場調査記録のカードの種類（入力補助。2026-12）
+  const choices = useMemo(() => pricedCardChoices(prices), [prices]);
   const priceRows = prices.map((r) => ({ ...r, cardKey: cardKeyOf(r), cardLabel: [r.cardNumber, r.rarity].filter(Boolean).join(" ・ ") || r.setName }));
   const [editing, setEditing] = useState<{ id: string | null; form: CardForm } | null>(null);
   const [pricing, setPricing] = useState<{ rec: ZukanPriceRecord | null } | null>(() => {
@@ -315,7 +347,9 @@ function PokemonSheet({ no, data, profileId, today, reload, onClose, status, rar
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-bold">価格調査</h3>
               <Button size="sm" variant="outline" className="min-h-9" onClick={() => {
-                  setInfo({ cardName: p.name, setName: "", cardNumber: "", rarity: DEFAULT_RARITY });
+                  // 既存の相場調査記録のカードが1種類だけなら、その商品コード・収録パック・レアリティを自動入力する（複数なら候補から選ぶ）
+                  const one = choices.length === 1 ? choices[0] : null;
+                  setInfo({ cardName: p.name, setName: one?.setName ?? "", cardNumber: one?.cardNumber ?? "", rarity: one ? one.rarity : DEFAULT_RARITY });
                   setPricing({ rec: null });
                 }} data-testid="price-add">
                 <Plus className="size-4" aria-hidden="true" /> 価格を記録
@@ -327,7 +361,12 @@ function PokemonSheet({ no, data, profileId, today, reload, onClose, status, rar
                   initial={pricing.rec ? { storeName: pricing.rec.storeName, chainName: pricing.rec.chainName, surveyedOn: pricing.rec.surveyedOn, condition: pricing.rec.condition as never, price: String(pricing.rec.priceYen), note: pricing.rec.note } : undefined}
                   {...cand}
                   today={today}
-                  top={<CardNameField v={info} onChange={setInfo} />}
+                  top={
+                    <>
+                      {!pricing.rec && choices.length > 1 && <KnownCardChips choices={choices} value={info} onPick={(c) => setInfo({ ...info, setName: c.setName, cardNumber: c.cardNumber, rarity: c.rarity })} />}
+                      <CardNameField v={info} onChange={setInfo} />
+                    </>
+                  }
                   optional={<CardDetailFields v={info} onChange={setInfo} known={known} />}
                   submitLabel={pricing.rec ? "更新する" : "記録する"}
                   onCancel={() => setPricing(null)}

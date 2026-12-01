@@ -1,22 +1,18 @@
 /**
- * カードの状態（Stage 6F）。5段階の選択式: A+・A・B+・B・C。自由入力は廃止。
- * 既存の値は、明確に対応づけられるもの（A+/A/B+/B/C の表記ゆれだけ）を安全に変換し、
- * それ以外（「美品」「PSA10」など）は書き換えず「旧表記」として残し、利用者が選び直せるようにする。
- * 状態から相場を機械的に決めない（状態別の価格は、状態を記録した相場として別に扱う）。
+ * カードの状態（コレクション）。5段階の選択式: S・A・B・C・D（良い順）。自由入力は廃止。
+ * 2026-12: 151図鑑・相場調査メモの状態ランク（S/A/B/C/D）と統一した。既存の記録は DB の移行（20270109000128）で
+ *   151図鑑の移行と同じ対応 A+→S／A→A／B+→B／B→C／C→D に変換済み（5段階・順序は維持）。
+ * 対応づけられない旧表記（「美品」「PSA10」など）は書き換えず「旧表記」として残し、利用者が選び直せるようにする。
+ * 状態から相場を機械的に決めない（状態別の価格は、状態を記録した相場として別に扱う）。カードのレアリティとは別の項目。
  */
-export const CONDITION_GRADES = ["A+", "A", "B+", "B", "C"] as const;
+export const CONDITION_GRADES = ["S", "A", "B", "C", "D"] as const;
 export type ConditionGrade = (typeof CONDITION_GRADES)[number];
 
 export const isGrade = (v: string): v is ConditionGrade => (CONDITION_GRADES as readonly string[]).includes(v);
 
-/** 表記ゆれ（全角・小文字・＋/plus）を5段階へ。対応づけられなければ null（推測しない） */
+/** 表記ゆれ（全角・小文字・空白）を5段階へ。対応づけられなければ null（推測しない。旧 A+/B+ も変換しない＝移行で変換済み） */
 export function normalizeGrade(raw: string): ConditionGrade | null {
-  const s = raw
-    .normalize("NFKC")
-    .trim()
-    .toUpperCase()
-    .replace(/\s+/g, "")
-    .replace(/PLUS$/, "+");
+  const s = raw.normalize("NFKC").trim().toUpperCase().replace(/\s+/g, "");
   return isGrade(s) ? s : null;
 }
 
@@ -35,3 +31,6 @@ export function conditionOptions(current: string): { value: string; label: strin
 
 /** 画面の初期値: 表記ゆれは5段階へ、対応づけられない旧表記はそのまま */
 export const initialCondition = (current: string): string => normalizeGrade(current) ?? current;
+
+/** 入力エラーの文言 */
+export const CONDITION_ERROR = "状態は S・A・B・C・D から選んでください";

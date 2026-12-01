@@ -27,7 +27,11 @@ export const holdingInputSchema = z.object({
   acquiredOn: z.union([z.literal(""), z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "購入日の形式が正しくありません")]).default(""),
   /** 1枚あたりの購入価格（円）。空欄=不明 */
   unitPriceYen: z.number().int("購入金額は整数で入力してください").min(0, "購入金額は0円以上").max(100_000_000, "購入金額が大きすぎます").nullable().default(null),
-  source: text("購入元", 60),
+  /** 購入元の表示名（系列＋店舗の名称。マスターに無い系列・店舗は入力した名称。旧データの自由記述もここに残る） */
+  source: text("購入元", 120),
+  /** 購入元の系列・店舗（系列・店舗マスター。2026-12）。マスターに無いときは null（名称は source） */
+  chainId: z.uuid().nullable().default(null),
+  storeId: z.uuid().nullable().default(null),
   condition: text("状態", 30),
   note: text("備考", 500),
   purchaseId: z.uuid().nullable().default(null),

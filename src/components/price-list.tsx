@@ -103,7 +103,7 @@ export function PriceList({
         <section key={g.key} aria-label={g.label || "価格"} className="space-y-1" data-testid="price-group">
           {groups.length > 1 && (
             <h4 className="text-xs font-bold text-muted-foreground" data-testid="price-group-head">
-              {g.label || "番号・レアリティ未入力"}
+              {g.label || "商品コード・レアリティ未入力"}
             </h4>
           )}
           <ul className="space-y-1">
@@ -239,58 +239,61 @@ function PriceDetail({
               {error}
             </p>
           )}
-          {/* 操作: 頻繁に使う「編集・更新・完売」を右側（親指の位置）、「この価格で購入・削除」を左側に置く */}
-          <div className="flex items-center justify-between gap-2" data-testid="price-actions">
-            <div className="flex gap-1.5" data-testid="price-actions-left">
-              <Button
-                size="sm"
-                className="min-h-10"
-                disabled={bought}
-                onClick={() => {
-                  onClose();
-                  onBuy(row);
-                }}
-                data-testid="price-buy"
-              >
-                {bought ? "購入済み" : "この価格で購入"}
+          {/*
+            操作（2026-12）: 横幅いっぱいの 3列×2行・均等幅・高さ48px（押し間違いを防ぐ）。
+              1行目: この価格で購入｜編集｜更新　　2行目: 完売｜削除｜（空欄）
+            削除は赤字の枠で他と区別し、確認の画面を通す（従来どおり）。各ボタンの機能は変えない。
+          */}
+          <div className="grid grid-cols-3 gap-2" data-testid="price-actions">
+            <Button
+              className="h-12 w-full px-1 text-[13px]"
+              disabled={bought}
+              onClick={() => {
+                onClose();
+                onBuy(row);
+              }}
+              data-testid="price-buy"
+            >
+              {bought ? "購入済み" : "この価格で購入"}
+            </Button>
+            <Button
+              variant="outline"
+              className="h-12 w-full px-1 text-[13px]"
+              onClick={() => {
+                onClose();
+                onEdit(row);
+              }}
+              data-testid="price-edit"
+            >
+              編集
+            </Button>
+            {onConfirm ? (
+              <Button variant="outline" className="h-12 w-full flex-col gap-0 px-1 text-[13px] leading-tight" disabled={busy} onClick={() => void run(onConfirm)} data-testid="price-confirm">
+                更新
+                {row.soldOut && <span className="text-[10px] font-normal text-muted-foreground">販売中に戻す</span>}
               </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                className="min-h-10"
-                onClick={() => {
-                  onClose();
-                  onDelete(row);
-                }}
-                data-testid="price-delete"
-              >
-                削除
+            ) : (
+              <span aria-hidden="true" />
+            )}
+            {onSoldOut ? (
+              <Button variant="outline" className="h-12 w-full px-1 text-[13px]" disabled={busy || row.soldOut} onClick={() => void run(onSoldOut)} data-testid="price-soldout">
+                完売
               </Button>
-            </div>
-            <div className="flex gap-1.5" data-testid="price-actions-right">
-              <Button
-                size="sm"
-                variant="outline"
-                className="min-h-10"
-                onClick={() => {
-                  onClose();
-                  onEdit(row);
-                }}
-                data-testid="price-edit"
-              >
-                編集
-              </Button>
-              {onConfirm && (
-                <Button size="sm" variant="outline" className="min-h-10" disabled={busy} onClick={() => void run(onConfirm)} data-testid="price-confirm">
-                  {row.soldOut ? "更新（販売中に戻す）" : "更新"}
-                </Button>
-              )}
-              {onSoldOut && (
-                <Button size="sm" variant="outline" className="min-h-10" disabled={busy || row.soldOut} onClick={() => void run(onSoldOut)} data-testid="price-soldout">
-                  完売
-                </Button>
-              )}
-            </div>
+            ) : (
+              <span aria-hidden="true" />
+            )}
+            <Button
+              variant="outline"
+              className="h-12 w-full border-danger/50 px-1 text-[13px] text-danger hover:bg-danger/10"
+              onClick={() => {
+                onClose();
+                onDelete(row);
+              }}
+              data-testid="price-delete"
+            >
+              削除
+            </Button>
+            <span aria-hidden="true" data-testid="price-actions-blank" />
           </div>
         </SheetBody>
       </SheetContent>

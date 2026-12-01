@@ -13,8 +13,11 @@ import { DEX_TOTAL, POKEMON_151 } from "@/lib/zukan/pokemon151";
 export type AcquireMethod = "single_purchase" | "pack_opening";
 export const ACQUIRE_LABEL: Record<AcquireMethod, string> = { single_purchase: "単品購入", pack_opening: "パック開封" };
 
-/** 相場管理（151図鑑・相場調査メモ・日別調査結果）の状態ランク。良い順 */
-export const RANKS = ["S", "A", "B", "C", "D"] as const;
+/**
+ * 相場管理（151図鑑・相場調査メモ・日別調査結果）の状態ランク。良い順。
+ * 「不明」は店頭で状態ランクが表示されていないとき（2026-12 追加。良し悪しが分からないので並びは最後）。カードのレアリティ（SAR・SR・AR等）とは別の項目。
+ */
+export const RANKS = ["S", "A", "B", "C", "D", "不明"] as const;
 export type Rank = (typeof RANKS)[number];
 export const isRank = (v: string): v is Rank => (RANKS as readonly string[]).includes(v);
 /** 状態の良い順の序数（S が0）。未知は最後 */
@@ -136,7 +139,7 @@ export const zukanCardInputSchema = z
     dexNo: z.number().int().min(1, "ポケモンを選んでください").max(DEX_TOTAL, "図鑑番号が正しくありません"),
     cardName: z.string().trim().min(1, "カード名を入力してください").max(80, "カード名は80文字以内で入力してください"),
     setName: text("収録商品", 120),
-    cardNumber: text("カード番号", 20),
+    cardNumber: text("商品コード", 20),
     rarity: text("レアリティ", 10),
     quantity: z.number().int("枚数は整数で入力してください").min(1, "枚数は1以上").max(9999, "枚数は9999以下"),
     acquiredOn: date,
@@ -447,4 +450,39 @@ export function sortMarketCards<C extends { id: string; createdAt: string; name?
     const d = mode === "priceAsc" ? x.priceYen - y.priceYen || rankOrder(x.condition) - rankOrder(y.condition) : mode === "priceDesc" ? y.priceYen - x.priceYen || rankOrder(x.condition) - rankOrder(y.condition) : rankOrder(x.condition) - rankOrder(y.condition) || x.priceYen - y.priceYen;
     return d || byNew(a, b);
   });
+}
+
+// --------------------------------------------------------------------------------------------- 151図鑑の入力補助（2026-12）
+export interface PricedCardChoice {
+  setName: string;
+  cardNumber: string;
+  rarity: string;
+  /** 同じカードの記録の件数・最新の記録日時（候補の並び） */
+  count: number;
+  lastAt: string;
+}
+
+/**
+ * そのポケモンの既存の相場調査記録から、カードの種類（商品コード・収録パック・レアリティの組）を重複なく取り出す。
+ *  - 種類が1つだけなら、新しい記録の入力で自動入力してよい。複数なら候補から選ばせる（別のカードの情報を誤って入れない）。
+ *  - 3項目とも空の記録は種類として扱わない（何も補えない）。価格・状態・店舗は対象外。
+ *  - 並びは新しく記録した順。
+ */
+export function pricedCardChoices(records: readonly { setName: string; cardNumber: string; rarity: string; createdAt: string }[]): PricedCardChoice[] {
+  const nk = (v: string) => v.normalize("NFKC").replace(/[\s　]+/g, "").toLowerCase();
+  const m = new Map<string, PricedCardChoice>();
+  for (const r of records) {
+    if (!r.setName.trim() && !r.cardNumber.trim() && !r.rarity.trim()) continue;
+    const k = `${nk(r.setName)}|${nk(r.cardNumber)}|${nk(r.rarity)}`;
+    const cur = m.get(k);
+    if (!cur) m.set(k, { setName: r.setName.trim(), cardNumber: r.cardNumber.trim(), rarity: r.rarity.trim(), count: 1, lastAt: r.createdAt });
+    else {
+      cur.count++;
+      if (r.createdAt > cur.lastAt) {
+        // 表記は最新の記録に合わせる（同じ種類の表記ゆれ）
+        Object.assign(cur, { setName: r.setName.trim(), cardNumber: r.cardNumber.trim(), rarity: r.rarity.trim(), lastAt: r.createdAt });
+      }
+    }
+  }
+  return [...m.values()].sort((a, b) => b.lastAt.localeCompare(a.lastAt));
 }
