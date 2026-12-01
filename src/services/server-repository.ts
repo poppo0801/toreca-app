@@ -15,6 +15,8 @@ import {
   setAppliedStoreAction,
   setEventStateAction,
   setFulfillmentAction,
+  declineAwardAction,
+  undoDeclineAwardAction,
   revertFulfillmentAction,
   setLotterySkipAction,
   setManagedAction,
@@ -52,7 +54,9 @@ export class ServerActionRepository implements LotteryRepository {
   updateProfile = (actor: string, profileId: string, input: Parameters<typeof updateProfileAction>[1]) => updateProfileAction(profileId, input, actor);
   setAppliedStore = (actor: string, appId: string, store: { id: string | null; name: string; prefecture: string } | null) => setAppliedStoreAction(appId, store, actor);
   setResult = (actor: string, appId: string, r: Parameters<typeof setResultAction>[1]) => setResultAction(appId, r, actor);
-  setFulfillment = (actor: string, appId: string, f: Parameters<typeof setFulfillmentAction>[1]) => setFulfillmentAction(appId, f, actor);
+  setFulfillment = (actor: string, appId: string, f: Parameters<typeof setFulfillmentAction>[1], quantities?: Record<string, number>) => setFulfillmentAction(appId, f, actor, quantities);
+  declineAward = (actor: string, appId: string) => declineAwardAction(appId, actor);
+  undoDeclineAward = (actor: string, appId: string) => undoDeclineAwardAction(appId, actor);
   revertFulfillment = (actor: string, appId: string, to: "none" | "procedure_done") => revertFulfillmentAction(appId, to, actor);
   setLotterySkip = (profileId: string, id: string, v: boolean) => setLotterySkipAction(profileId, id, v, profileId);
   setEventState = (actor: string, id: string, s: Parameters<typeof setEventStateAction>[1]) => setEventStateAction(id, s, actor);

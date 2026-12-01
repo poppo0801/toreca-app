@@ -110,7 +110,8 @@ export function ExpenseDialog({ open, onOpenChange, purchase }: { open: boolean;
       note,
       items: items.map((i) => ({
         id: i.id,
-        product: i.product,
+        // シングルカードはカード名の入力を不要にする（2026-12）。空欄なら共通の「シングルカード」として記録する
+        product: isSingleCard(category) && !i.product.id && !i.product.name.trim() ? { id: null, name: "シングルカード" } : i.product,
         quantity: cat.quantity ? i.quantity : 1,
         unit: cat.master ? i.unit : "piece",
         amountPaid: i.amount.trim() === "" ? null : Number(i.amount),

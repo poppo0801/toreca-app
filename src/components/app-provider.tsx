@@ -56,7 +56,9 @@ interface AppContextValue {
     reorderProfiles: (ids: string[]) => Promise<Outcome>;
     setResult: (applicationId: string, r: ResultStatus) => Promise<Outcome>;
     setAppliedStore: (applicationId: string, store: { id: string | null; name: string; prefecture: string } | null) => Promise<Outcome>;
-    setFulfillment: (applicationId: string, f: FulfillmentStatus) => Promise<Outcome>;
+    setFulfillment: (applicationId: string, f: FulfillmentStatus, quantities?: Record<string, number>) => Promise<Outcome>;
+    declineAward: (applicationId: string) => Promise<Outcome>;
+    undoDeclineAward: (applicationId: string) => Promise<Outcome>;
     revertFulfillment: (applicationId: string, to: "none" | "procedure_done") => Promise<Outcome>;
     setLotterySkip: (lotteryId: string, v: boolean) => Promise<Outcome>;
     setEventState: (lotteryId: string, s: EventState) => Promise<Outcome>;
@@ -402,7 +404,9 @@ export function AppProvider({ children, repository }: { children: React.ReactNod
         reorderProfiles: (ids) => run((a) => repo.reorderProfiles(a, ids)),
         setResult: (id, r) => run((a) => repo.setResult(a, id, r)),
         setAppliedStore: (id, store) => run((a) => repo.setAppliedStore(a, id, store)),
-        setFulfillment: (id, f) => run((a) => repo.setFulfillment(a, id, f)),
+        setFulfillment: (id, f, q) => run((a) => repo.setFulfillment(a, id, f, q)),
+        declineAward: (id) => run((a) => repo.declineAward(a, id)),
+        undoDeclineAward: (id) => run((a) => repo.undoDeclineAward(a, id)),
         revertFulfillment: (id, to) => run((a) => repo.revertFulfillment(a, id, to)),
         setLotterySkip: (id, v) => run((a) => repo.setLotterySkip(a, id, v)),
         setEventState: (id, s) => run((a) => repo.setEventState(a, id, s)),

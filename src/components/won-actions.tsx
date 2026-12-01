@@ -6,6 +6,9 @@ import { useApp } from "@/components/app-provider";
 import { useApplyExit } from "@/components/apply-exit";
 import { ProfileAvatar } from "@/components/profile-avatar";
 import { BoxReceiptDialog } from "@/components/box-receipt-dialog";
+import { ConfirmDialog } from "@/components/confirm-dialog";
+import { ReceiveQuantityDialog } from "@/components/receive-quantity-dialog";
+import { needsQuantityInput, receiveTargets } from "@/lib/receive-quantity";
 import { productName } from "@/lib/finance";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -55,19 +58,22 @@ export function WonRecordButtons({ lottery, app, ownerLabel }: { lottery: Lotter
   const [confirm, setConfirm] = useState<"purchase" | "receive" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [receiptFor, setReceiptFor] = useState<string | null>(null);
+  // 実際に購入した数量の入力（2BOX以上・パック単位・複数商品の抽選。2026-12）
+  const [qtyOpen, setQtyOpen] = useState(false);
+  const targets = receiveTargets(lottery, app);
   const p = wonProgress(lottery, app, now);
   const split = hasSeparateSteps(lottery);
   const shipping = lottery.receiveMethod === "shipping";
 
   // 受取の記録: 当選タブから外れるときは、他のタブと共通の退出アニメーション（右へスライド → 画面外 → 下のカードが上へ詰まる）。
   // 保存に成功したときだけ一覧から外し、失敗したらカードを元に戻す。他のプロフィールの当選が残るカードは外れない（Stage 7E）
-  const exec = (kind: "purchase" | "receive") =>
+  const exec = (kind: "purchase" | "receive", quantities?: Record<string, number>) =>
     run(async () => {
       setError(null);
       const handle = kind === "receive" ? exit?.begin(lottery.id) : undefined;
       let res: Awaited<ReturnType<typeof actions.setFulfillment>>;
       try {
-        res = await actions.setFulfillment(app.id, kind === "purchase" ? "procedure_done" : "purchased");
+        res = quantities ? await actions.setFulfillment(app.id, "purchased", quantities) : await actions.setFulfillment(app.id, kind === "purchase" ? "procedure_done" : "purchased");
       } catch (e) {
         handle?.fail();
         throw e;
@@ -80,7 +86,21 @@ export function WonRecordButtons({ lottery, app, ownerLabel }: { lottery: Lotter
         handle?.ok();
       }
     });
-  const press = (kind: "purchase" | "receive") => (p.status === "waiting_start" ? setConfirm(kind) : void exec(kind));
+  // 受取: 数量の入力が要る抽選は、数量を入れてから記録する（1BOXなどは省略してそのまま記録）
+  const go = (kind: "purchase" | "receive") => (kind === "receive" && needsQuantityInput(targets) ? setQtyOpen(true) : void exec(kind));
+  const press = (kind: "purchase" | "receive") => (p.status === "waiting_start" ? setConfirm(kind) : go(kind));
+  const qtyDialog = qtyOpen && (
+    <ReceiveQuantityDialog
+      targets={targets}
+      ownerLabel={ownerLabel}
+      onClose={() => setQtyOpen(false)}
+      onSubmit={async (q) => {
+        setQtyOpen(false);
+        await exec("receive", q);
+        return null;
+      }}
+    />
+  );
   const confirmDialog = (
     <Dialog open={confirm !== null} onOpenChange={(o) => !o && setConfirm(null)}>
       <DialogContent>
@@ -96,7 +116,7 @@ export function WonRecordButtons({ lottery, app, ownerLabel }: { lottery: Lotter
             onClick={() => {
               const k = confirm;
               setConfirm(null);
-              if (k) void exec(k);
+              if (k) go(k);
             }}
           >
             記録する
@@ -112,6 +132,13 @@ export function WonRecordButtons({ lottery, app, ownerLabel }: { lottery: Lotter
       {label}
     </span>
   );
+  // 辞退した当選（2026-12）: 記録の操作は出さず「辞退」を示す（取り消しは抽選の詳細から）
+  if (app.fulfillment === "declined")
+    return (
+      <span data-testid="won-declined" className="inline-flex shrink-0 items-center rounded-full border px-2 py-1 text-xs font-bold text-muted-foreground">
+        辞退
+      </span>
+    );
   // 通販・発送: 購入と受取の両方の操作を並べる。押した方が「✓購入済」「✓受取済」になる（現在のプロフィールの応募だけ）
   if (shipping) {
     const purchased = app.fulfillment !== "none";
@@ -140,6 +167,7 @@ export function WonRecordButtons({ lottery, app, ownerLabel }: { lottery: Lotter
           </span>
         )}
         {confirmDialog}
+        {qtyDialog}
         {receiptFor && <ReceiptPrompt applicationId={receiptFor} lotteryId={lottery.id} onClose={() => setReceiptFor(null)} />}
       </>
     );
@@ -159,6 +187,7 @@ export function WonRecordButtons({ lottery, app, ownerLabel }: { lottery: Lotter
         </span>
       )}
       {confirmDialog}
+      {qtyDialog}
       {receiptFor && <ReceiptPrompt applicationId={receiptFor} lotteryId={lottery.id} onClose={() => setReceiptFor(null)} />}
     </>
   );
@@ -204,5 +233,52 @@ export function WonRow({ lottery }: { lottery: Lottery }) {
         );
       })}
     </div>
+  );
+}
+
+/**
+ * 当選の辞退（2026-12。抽選の詳細から）。辞退すると当選タブから外れ、購入記録・収支は作らない。落選・削除とは別の状態で、
+ * 辞退の記録（利用者・抽選・系列・店舗・日時）は内部に残る（次回以降の抽選でのペナルティの確認のため）。辞退の取り消しも詳細から行える（記録は残る）。
+ * 受取（購入）を記録済みの当選は辞退にできない（購入記録を消さない）。
+ */
+export function DeclineControl({ app, ownerLabel }: { app: Application; ownerLabel?: string }) {
+  const { actions } = useApp();
+  const [open, setOpen] = useState<"decline" | "undo" | null>(null);
+  if (app.result !== "won" || app.fulfillment === "purchased") return null;
+  const declined = app.fulfillment === "declined";
+  const who = ownerLabel ? `${ownerLabel}の当選を` : "この当選を";
+  return (
+    <>
+      <Button size="sm" variant="ghost" className="min-h-9 px-2 text-xs text-muted-foreground" onClick={() => setOpen(declined ? "undo" : "decline")} data-testid={declined ? "undo-decline" : "decline-award"}>
+        {declined ? "辞退を取り消す" : "辞退"}
+      </Button>
+      {open === "decline" && (
+        <ConfirmDialog
+          testId="decline"
+          title={`${who}辞退しますか？`}
+          description="辞退すると当選タブに表示されなくなり、購入記録・収支は作成しません。落選や削除とは別の「辞退」として記録し、辞退の履歴（系列・店舗・日時）は残ります。"
+          confirmLabel="辞退する"
+          danger
+          onClose={() => setOpen(null)}
+          onConfirm={async () => {
+            const r = await actions.declineAward(app.id);
+            return r.ok ? null : r.error;
+          }}
+        />
+      )}
+      {open === "undo" && (
+        <ConfirmDialog
+          testId="undo-decline"
+          title="辞退を取り消しますか？"
+          description="当選の手続き（購入・受取）を続けられる状態に戻します。辞退した記録は履歴として残ります。"
+          confirmLabel="取り消す"
+          onClose={() => setOpen(null)}
+          onConfirm={async () => {
+            const r = await actions.undoDeclineAward(app.id);
+            return r.ok ? null : r.error;
+          }}
+        />
+      )}
+    </>
   );
 }

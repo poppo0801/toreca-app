@@ -12,8 +12,8 @@ export default async function MemberNumbersPage() {
   let rows: MemberNumber[] = [];
   if (isSupabaseMode) {
     const db = await createClient();
-    const { data } = await db.from("member_numbers").select("id,profile_id,chain_id,member_no,note").limit(2000);
-    rows = (data ?? []).map((r) => ({ id: r.id, profileId: r.profile_id, chainId: r.chain_id, memberNo: r.member_no, note: r.note }));
+    const { data } = await db.from("member_numbers").select("id,profile_id,chain_id,member_no,note,label").limit(2000);
+    rows = (data ?? []).map((r) => ({ id: r.id, profileId: r.profile_id, chainId: r.chain_id, memberNo: r.member_no, note: r.note, label: r.label ?? "" }));
   }
   return (
     <>

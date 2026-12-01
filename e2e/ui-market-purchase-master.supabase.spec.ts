@@ -76,11 +76,13 @@ test("相場管理の追加改善: 一覧の整列・詳細の操作配置・個
   // === 価格の詳細: 操作の配置。個別購入 → 購入記録（シングルカード）
   await page.getByTestId("market-card").filter({ hasText: "ピカチュウ" }).getByTestId("market-card-open").click();
   await page.getByTestId("price-row").filter({ hasText: "980円" }).click();
-  const left = await page.getByTestId("price-actions-left").boundingBox();
-  const right = await page.getByTestId("price-actions-right").boundingBox();
-  expect(right!.x).toBeGreaterThan(left!.x + left!.width - 1); // 右=編集・更新・完売
-  await expect(page.getByTestId("price-actions-right").getByRole("button")).toHaveText(["編集", "更新", "完売"]);
-  await expect(page.getByTestId("price-actions-left").getByRole("button")).toHaveText(["この価格で購入", "削除"]);
+  // 操作の配置（2026-12）: 3列×2行・均等幅。1行目=この価格で購入・編集・更新／2行目=完売・削除・空欄
+  await expect(page.getByTestId("price-actions").getByRole("button")).toHaveText(["この価格で購入", "編集", "更新", "完売", "削除"]);
+  const boxes = await page.getByTestId("price-actions").getByRole("button").evaluateAll((els) => els.map((e) => e.getBoundingClientRect()).map((r) => ({ x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) })));
+  expect(new Set(boxes.map((b) => b.w)).size).toBe(1); // 均等幅
+  expect(boxes.every((b) => b.h >= 44)).toBe(true); // 押しやすい高さ
+  expect(boxes[3].y).toBeGreaterThan(boxes[0].y); // 完売・削除は2行目
+  expect(boxes[3].x).toBe(boxes[0].x);
   expect(await noOverflow(page)).toBe(true);
   await page.screenshot({ path: "test-results/ui-purchase-detail-390.png" });
   await page.getByTestId("price-buy").click();

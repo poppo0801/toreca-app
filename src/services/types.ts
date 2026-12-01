@@ -34,7 +34,11 @@ export interface LotteryRepository {
   setResult(actorId: string, applicationId: string, result: ResultStatus): Promise<Outcome>;
   /** 応募店舗の変更（店舗選択式の抽選）。null で未設定に戻す */
   setAppliedStore(actorId: string, applicationId: string, store: { id: string | null; name: string; prefecture: string } | null): Promise<Outcome>;
-  setFulfillment(actorId: string, applicationId: string, fulfillment: FulfillmentStatus): Promise<Outcome>;
+  /** quantities: 受取の記録で、実際に購入した数量（抽選の商品の明細ID → 数量。省略時は抽選の数量。2026-12） */
+  setFulfillment(actorId: string, applicationId: string, fulfillment: FulfillmentStatus, quantities?: Record<string, number>): Promise<Outcome>;
+  /** 当選の辞退（購入記録・収支を作らない。辞退の記録を残す）と、その取り消し（記録は残す） */
+  declineAward(actorId: string, applicationId: string): Promise<Outcome>;
+  undoDeclineAward(actorId: string, applicationId: string): Promise<Outcome>;
   /** 直前に記録した購入手続き／受取の取り消し（Undo用）。受取済みで自動作成された購入記録も戻す */
   revertFulfillment(actorId: string, applicationId: string, to: "none" | "procedure_done"): Promise<Outcome>;
   setLotterySkip(profileId: string, lotteryId: string, skip: boolean): Promise<Outcome>;

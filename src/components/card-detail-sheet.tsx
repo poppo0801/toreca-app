@@ -9,6 +9,9 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { useShine } from "@/components/shine";
 import { conditionOptions, initialCondition, normalizeGrade } from "@/lib/card-condition";
+import { useApp } from "@/components/app-provider";
+import { ChainStoreFields } from "@/components/chain-store-fields";
+import { sourceFields, sourceValueOf } from "@/lib/holding-source";
 import { GRADE_DESCRIPTION } from "@/lib/condition-value";
 import { cardPriceState, jstDate, type CardRow, type CardSummaryRow, type HoldingRow, type MarketPriceRow, type PriceRow } from "@/lib/collection";
 import { parseYen } from "@/lib/collection-input";
@@ -348,11 +351,13 @@ function MarketBlock({ rows: all, card }: { rows: MarketPriceRow[]; card: CardSu
   );
 }
 
-function HoldingEditor({ h, onSave, onCancel }: { h: HoldingRow; onSave: (v: { quantity: number; acquiredOn: string; unitPriceYen: number | null; source: string; condition: string; note: string; purchaseId: string | null }) => void; onCancel: () => void }) {
+function HoldingEditor({ h, onSave, onCancel }: { h: HoldingRow; onSave: (v: { quantity: number; acquiredOn: string; unitPriceYen: number | null; source: string; chainId: string | null; storeId: string | null; condition: string; note: string; purchaseId: string | null }) => void; onCancel: () => void }) {
+  const { data: masters } = useApp();
   const [q, setQ] = useState(String(h.quantity));
   const [p, setP] = useState(h.unitPriceYen === null ? "" : String(h.unitPriceYen));
   const [d, setD] = useState(h.acquiredOn ?? "");
-  const [s, setS] = useState(h.source);
+  // 購入元: 系列＋店舗（マスターから選択。旧データの自由記述は選び直すまで元の文字のまま。2026-12）
+  const [place, setPlace] = useState(() => sourceValueOf(h, masters));
   const [cond, setCond] = useState(initialCondition(h.condition));
   const [err, setErr] = useState<string | null>(null);
   const field = "mt-0.5 min-h-10 w-full rounded-md border bg-input px-2 text-sm";
@@ -372,10 +377,6 @@ function HoldingEditor({ h, onSave, onCancel }: { h: HoldingRow; onSave: (v: { q
           <input type="date" value={d} onChange={(e) => setD(e.target.value)} className={field} />
         </label>
         <label className="text-xs">
-          購入元
-          <input value={s} onChange={(e) => setS(e.target.value)} className={field} maxLength={60} />
-        </label>
-        <label className="col-span-2 text-xs">
           状態
           <select value={cond} onChange={(e) => setCond(e.target.value)} className={field} data-testid="holding-condition">
             {conditionOptions(h.condition).map((o) => (
@@ -386,6 +387,8 @@ function HoldingEditor({ h, onSave, onCancel }: { h: HoldingRow; onSave: (v: { q
           </select>
         </label>
       </div>
+      {/* 購入元（系列＋店舗）。支出・BOX登録と同じ選択部品 */}
+      <ChainStoreFields value={place} onChange={setPlace} chainLabel="購入元の系列" storeLabel="購入元の店舗" />
       {err && <p className="text-xs text-danger">{err}</p>}
       <div className="flex gap-2">
         <Button
@@ -395,7 +398,7 @@ function HoldingEditor({ h, onSave, onCancel }: { h: HoldingRow; onSave: (v: { q
             const price = parseYen(p);
             const qty = Number(q);
             if (price === "invalid" || !Number.isInteger(qty) || qty < 1) return setErr("枚数・購入金額を確認してください");
-            onSave({ quantity: qty, acquiredOn: d, unitPriceYen: price, source: s, condition: cond, note: h.note, purchaseId: h.purchaseId });
+            onSave({ quantity: qty, acquiredOn: d, unitPriceYen: price, ...sourceFields(place), condition: cond, note: h.note, purchaseId: h.purchaseId });
           }}
         >
           保存

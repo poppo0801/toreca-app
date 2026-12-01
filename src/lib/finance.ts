@@ -74,6 +74,8 @@ export function productName(data: AppData, productId: string | null, label?: str
 export function purchaseTitle(data: AppData, p: Purchase): string {
   const first = p.items[0];
   if (!first) return "購入";
+  // シングルカード（2026-12）: 一覧では個別のカード名を出さず「シングルカード N枚」（N=明細の枚数の合計）。カード名などは詳細で確認する
+  if (p.category === "single_card") return `シングルカード ${p.items.reduce((n, i) => n + i.quantity, 0)}枚`;
   const name = productFullName(data, first.productId, first.productLabel);
   const more = p.items.length > 1 ? ` ほか${p.items.length - 1}件` : "";
   // 経費は数量・単位を出さない（金額中心）

@@ -96,7 +96,9 @@ describe("Stage 7K: 購入記録ページ（開封とシングルカード）", 
     expect(q("total-detail")!.textContent).toContain("1BOX");
     expect(q("detail-qty")!.textContent).toBe("20パック");
     expect(row("単品パック商品").querySelector('[data-testid="total-qty"]')!.textContent).toBe("2パック");
-    expect(row("ピカチュウ SAR").querySelector('[data-testid="total-qty"]')!.textContent).toBe("2枚");
+    // シングルカードは個別のカード名ごとにせず「シングルカード」にまとめる（合計枚数・合計金額。2026-12）
+    expect(row("シングルカード").querySelector('[data-testid="total-qty"]')!.textContent).toBe("2枚");
+    expect(qa("total-name").map((n) => n.textContent)).not.toContain("ピカチュウ SAR");
     expect(qa("total-name").map((n) => n.textContent)).not.toContain("30th"); // 略称は使わない（正式名称のみ）
   });
 

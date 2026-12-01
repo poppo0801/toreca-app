@@ -9,6 +9,7 @@ import { ConfirmDialog } from "@/components/confirm-dialog";
 import { DexImage } from "@/components/dex-image";
 import { MarketCompareSheet } from "@/components/market-compare-sheet";
 import { RankBadge } from "@/components/rank-badge";
+import { PackCode, PackName } from "@/components/pack-label";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
@@ -294,9 +295,14 @@ function GroupHead({ g, onCompare, disabled = false }: { g: DailyGroup; onCompar
       {/* 購入予定のみの画面では、行のタップ（解除）を優先するため、相場比較表を開く操作は無効（通常の一覧で開く） */}
       <button type="button" onClick={onCompare} disabled={disabled} className="flex min-h-11 w-full items-center gap-2 py-1 pl-2 pr-2.5 text-left disabled:opacity-100" aria-label={`${g.card.name}の相場比較表を開く`} data-testid="daily-compare">
         {dex ? <DexImage no={dex.no} name={dex.name} className="size-8" /> : <span className="size-8 shrink-0" aria-hidden="true" />}
-        <span className="min-w-0 flex-1 truncate">{g.card.name}</span>
-        {g.card.setName && <span className="max-w-[5rem] shrink-0 truncate rounded-md border border-muted-foreground/50 px-1.5 text-[11px] font-normal leading-[18px] text-muted-foreground">{g.card.setName}</span>}
-        {g.card.cardNumber && <span className="shrink-0 text-[11px] font-normal text-muted-foreground">{g.card.cardNumber}</span>}
+        {/* 相場調査メモと同じ表示（2026-12）: 商品コード（パック番号）を角丸の枠、収録パック名は枠なしの小さな文字で省略せず正式名称 */}
+        <span className="min-w-0 flex-1">
+          <span className="flex min-w-0 items-center gap-1.5">
+            <span className="min-w-0 truncate">{g.card.name}</span>
+            <PackCode code={g.card.cardNumber} />
+          </span>
+          <PackName cardNumber={g.card.cardNumber} setName={g.card.setName} />
+        </span>
         {g.card.rarity && <b className="shrink-0 text-sm font-extrabold">{g.card.rarity}</b>}
       </button>
     </h2>
@@ -379,7 +385,7 @@ function DetailSheet({ row, day, onClose }: { row: DailyRow; day: string; onClos
         <div className="px-4 pb-2">
           <SheetTitle>{row.cardName}</SheetTitle>
           <SheetDescription id="daily-detail-desc" className="text-xs">
-            {[row.setName, row.cardNumber, row.rarity].filter(Boolean).join(" ・ ") || "セット・番号は未入力"}
+            {[row.setName, row.cardNumber, row.rarity].filter(Boolean).join(" ・ ") || "収録セット・商品コードは未入力"}
           </SheetDescription>
         </div>
         <SheetBody className="space-y-2 border-t pt-3 text-sm">

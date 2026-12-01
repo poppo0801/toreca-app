@@ -3,7 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/app/(app)/collection/actions", () => ({ addHoldingAction: async () => ({ ok: true }), saveCardAction: async () => ({ ok: true }), updateCardAction: async () => ({ ok: true }) }));
-vi.mock("@/components/app-provider", () => ({ useApp: () => ({ data: { products: [] } }) }));
+vi.mock("@/components/app-provider", () => ({ useApp: () => ({ data: { products: [], chains: [], stores: [] } }) }));
 vi.mock("@/lib/client-image", () => ({
   shrinkToJpeg: async (f: File) => f,
   sha256Hex: async () => "hash",

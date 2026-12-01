@@ -10,12 +10,14 @@ const STYLE: Record<string, string> = {
   B: "border-amber-600 bg-amber-100 text-amber-900 dark:border-amber-500 dark:bg-amber-950 dark:text-amber-200",
   C: "border-orange-600 bg-orange-100 text-orange-900 dark:border-orange-500 dark:bg-orange-950 dark:text-orange-200",
   D: "border-zinc-500 bg-zinc-200 text-zinc-800 dark:border-zinc-400 dark:bg-zinc-800 dark:text-zinc-200",
+  // 不明（店頭で状態ランクの表示なし）: 破線の枠・無彩色で、D（状態が悪い）と区別する
+  不明: "border-dashed border-zinc-400 bg-transparent text-muted-foreground dark:border-zinc-500",
 };
 
 export function RankBadge({ rank, className }: { rank: string; className?: string }) {
   return (
     <span
-      className={cn("inline-flex h-[18px] min-w-[1.5rem] shrink-0 items-center justify-center rounded-[3px] border px-1 text-[11px] font-bold leading-none", STYLE[rank] ?? STYLE.D, className)}
+      className={cn("inline-flex h-[18px] min-w-[1.5rem] shrink-0 items-center justify-center rounded-[3px] border px-1 text-[11px] font-bold leading-none", STYLE[rank] ?? STYLE.D, className, rank === "不明" && "px-0.5 !text-[10px]")}
       data-testid="rank-badge"
       data-rank={rank}
     >

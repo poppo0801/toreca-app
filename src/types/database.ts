@@ -4396,9 +4396,10 @@ export type Database = {
       }
       member_numbers: {
         Row: {
-          chain_id: string
+          chain_id: string | null
           created_at: string
           household_id: string
+          label: string
           id: string
           member_no: string
           note: string
@@ -4406,19 +4407,21 @@ export type Database = {
           updated_at: string
         }
         Insert: {
-          chain_id: string
+          chain_id?: string | null
           created_at?: string
           household_id: string
           id?: string
+          label?: string
           member_no: string
           note?: string
           profile_id: string
           updated_at?: string
         }
         Update: {
-          chain_id?: string
+          chain_id?: string | null
           created_at?: string
           household_id?: string
+          label?: string
           id?: string
           member_no?: string
           note?: string

@@ -1,6 +1,6 @@
 import { formatFlexible, formatResultShort, hasResultPeriod, isResultFinished, jstDateString, resultEndDay } from "@/lib/datetime";
 import { effectiveEventState, judgeAccount, profileSeesChainId } from "@/lib/eligibility";
-import { receivePeriod, wonNeedsAction, wonProgress } from "@/lib/lottery-flow";
+import { isAwardClosed, receivePeriod, wonNeedsAction, wonProgress } from "@/lib/lottery-flow";
 import { scopeProfileIds } from "@/lib/profile-link";
 import { formatItem, isManaged } from "@/lib/lottery-view";
 import type { AppData, FlexibleDate, Lottery, Profile } from "@/types/domain";
@@ -266,7 +266,7 @@ export function planNotifications(
       // 通知の対象は担当プロフィール（通知先の対象ユーザー）の当選分だけ。購入と受取を分けた抽選は 購入期限 → 受取期間 の順に切り替える。
       if (s.procedureEnabled) {
         const wonApps = data.applications.filter(
-          (a) => a.lotteryId === l.id && a.state === "applied" && a.result === "won" && a.fulfillment !== "purchased" && myAccounts.some((x) => x.id === a.accountId),
+          (a) => a.lotteryId === l.id && a.state === "applied" && a.result === "won" && !isAwardClosed(a.fulfillment) && myAccounts.some((x) => x.id === a.accountId),
         );
         const stages = new Map<string, { progress: ReturnType<typeof wonProgress>; names: string[] }>();
         for (const a of wonApps) {
@@ -427,10 +427,10 @@ export function computeAlerts(data: AppData, profileId: string, now: Date): InAp
     }
 
     const won = data.applications.some(
-      (a) => a.lotteryId === l.id && a.state === "applied" && a.result === "won" && a.fulfillment !== "purchased" && accs.some((x) => x.id === a.accountId),
+      (a) => a.lotteryId === l.id && a.state === "applied" && a.result === "won" && !isAwardClosed(a.fulfillment) && accs.some((x) => x.id === a.accountId),
     );
     if (won) {
-      const wonApp = data.applications.find((a) => a.lotteryId === l.id && a.state === "applied" && a.result === "won" && a.fulfillment !== "purchased" && accs.some((x) => x.id === a.accountId));
+      const wonApp = data.applications.find((a) => a.lotteryId === l.id && a.state === "applied" && a.result === "won" && !isAwardClosed(a.fulfillment) && accs.some((x) => x.id === a.accountId));
       const pd = wonApp ? wonProgress(l, wonApp, now).deadline : l.procedureDeadline;
       const soon =
         pd.precision === "date_time"

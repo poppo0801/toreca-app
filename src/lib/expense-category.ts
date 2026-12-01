@@ -24,7 +24,7 @@ export interface ExpenseCategory {
 export const EXPENSE_CATEGORIES: readonly ExpenseCategory[] = [
   { id: "pokemon_card", label: "ポケモンカード", master: true, quantity: true, channel: true, itemLabel: "商品", itemPlaceholder: "", short: "カード", color: "var(--cat-card)" },
   // シングルカード（Stage 7E）: 単品のカード。数量の単位は「枚」に固定（保存は個=piece、表示は枚）。商品マスターとは連携せず、カード名などを自由入力
-  { id: "single_card", label: "シングルカード", master: false, quantity: true, channel: true, itemLabel: "カード名", itemPlaceholder: "例: ピカチュウ SAR", short: "シングル", color: "var(--cat-single)" },
+  { id: "single_card", label: "シングルカード", master: false, quantity: true, channel: true, itemLabel: "カード名", itemPlaceholder: "カード名（任意）", short: "シングル", color: "var(--cat-single)" },
   { id: "goods", label: "周辺グッズ", master: false, quantity: true, channel: true, itemLabel: "品名", itemPlaceholder: "例: スリーブ、ローダー、ファイル", short: "サプライ", color: "var(--cat-supply)" },
   { id: "expense", label: "経費", master: false, quantity: false, channel: false, itemLabel: "内容", itemPlaceholder: "例: 交通費、駐車場代、送料", short: "経費", color: "var(--cat-expense)" },
   // その他（Stage 7E）: 既存の品目に当てはまらない支出。購入記録の集計項目「その他商品」（デッキ・セット商品）とは別のもの

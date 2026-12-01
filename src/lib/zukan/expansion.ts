@@ -57,6 +57,19 @@ export function resolveSet(masters: readonly ExpansionMark[], cardNumber: string
   return names.length === 1 ? { status: "unique", setName: names[0] } : { status: "multiple", choices: names };
 }
 
+/**
+ * 収録パックの表示名（2026-12: 本日の調査結果などで、パック名を省略せず正式名称で出す）。
+ * 商品コード（マーク）が収録パックマスターの商品に**一つに**対応し、入力済みの収録セットとも食い違わないときだけ、マスターの正式名称（商品名）を返す。
+ * それ以外（マスターに無い・複数・食い違い）は入力された収録セット名をそのまま返す（推測で別の商品名にしない）。
+ */
+export function packDisplayName(masters: readonly ExpansionMark[], cardNumber: string, setName: string): string {
+  const mark = markOfNumber(cardNumber);
+  const cands = mark ? setsForMark(masters, mark) : [];
+  const cur = norm(setName);
+  const hits = cur ? cands.filter((c) => norm(c.setName) === cur || norm(c.productName) === cur) : cands;
+  return hits.length === 1 && hits[0].productName.trim() ? hits[0].productName.trim() : setName.trim();
+}
+
 /** 番号の候補（番号単独） */
 export interface NumberChoice {
   value: string;

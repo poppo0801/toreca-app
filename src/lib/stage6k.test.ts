@@ -117,8 +117,8 @@ describe("Stage 6K: 支出の品目区分", () => {
 });
 
 describe("Stage 6K: 状態別の相場評価", () => {
-  it("詳細な状態を A/B/C に対応づける（A+/A→A, B+/B→B, C→C, 未選択・旧表記→未設定）", () => {
-    expect(["A+", "A", "B+", "B", "C", "", "美品", "PSA10"].map(valuationGrade)).toEqual(["A", "A", "B", "B", "C", null, null, null]);
+  it("詳細な状態を A/B/C に対応づける（S/A→A, B/C→B, D→C, 未選択・旧表記→未設定。2026-12 の S〜D 統一後）", () => {
+    expect(["S", "A", "B", "C", "D", "", "美品", "PSA10"].map(valuationGrade)).toEqual(["A", "A", "B", "B", "C", null, null, null]);
   });
   it("計算例: 基準10,000円・状態B・倍率85% → 評価額8,500円。基準相場は別に保持される", () => {
     expect(adjustedUnitPrice(10000, "B", DEFAULT_MULTIPLIERS)).toBe(8500);
@@ -130,7 +130,7 @@ describe("Stage 6K: 状態別の相場評価", () => {
   it("初期倍率は A100 / B85 / C65。倍率を変えると評価額が変わる（基準相場は不変）", () => {
     expect(DEFAULT_MULTIPLIERS).toEqual({ A: 100, B: 85, C: 65 });
     const m = { A: 100, B: 90, C: 50 };
-    expect(valuate([{ qty: 2, condition: "C" }], 10000, m)).toMatchObject({ value: 10000, baseValue: 20000 });
+    expect(valuate([{ qty: 2, condition: "D" }], 10000, m)).toMatchObject({ value: 10000, baseValue: 20000 });
   });
   it("状態未設定は A（補正なし）として計算し、その枚数を示す。相場が無ければ null（0円にしない）", () => {
     const v = valuate([{ qty: 3, condition: "" }], 1000, DEFAULT_MULTIPLIERS);
@@ -153,11 +153,11 @@ describe("Stage 6K: 状態別の相場評価", () => {
   const hold = (id: string, cardId: string, quantity: number, condition: string): HoldingRow => ({ id, cardId, quantity, acquiredOn: null, unitPriceYen: null, source: "", condition, note: "", purchaseId: null, createdAt: "2026-01-01" });
   const price = (cardId: string): PriceRow => ({ id: `p-${cardId}`, cardId, kind: "sale", amountYen: 10000, confirmedOn: "2026-10-01", source: "", sourceUrl: null, createdAt: "2026-10-01" });
   it("コレクション集計: 手動価格は変更せず、評価額と基準の評価額を別々に持つ。詳細な状態の記録は維持される", () => {
-    const rows = summarizeCards([card("c1")], [hold("h1", "c1", 1, "B+"), hold("h2", "c1", 1, "A+")], [price("c1")], [], null);
+    const rows = summarizeCards([card("c1")], [hold("h1", "c1", 1, "B"), hold("h2", "c1", 1, "S")], [price("c1")], [], null);
     expect(rows[0].saleValue).toBe(8500 + 10000);
     expect(rows[0].saleBaseValue).toBe(20000);
     expect(rows[0].sale?.amountYen).toBe(10000);
-    expect(rows[0].holdings.map((h) => h.condition).sort()).toEqual(["A+", "B+"]);
+    expect(rows[0].holdings.map((h) => h.condition).sort()).toEqual(["B", "S"]);
   });
   it("状態別の取得相場（B）があるカードは、その相場を使う（取得データ自体は変えない）", () => {
     const market: MarketPriceRow[] = [{ cardId: "c1", kind: "sale", conditionGrade: "B", medianYen: 7200, lowYen: 7000, highYen: 7500, sampleCount: 2, outlierCount: 0, shops: [], source: "", sourceUrl: null, csvUpdatedAt: null, fetchedAt: "2026-10-01" }];

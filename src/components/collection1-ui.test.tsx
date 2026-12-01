@@ -422,7 +422,7 @@ describe("相場調査メモの画面", () => {
     await click(q("price-extra-add"));
     const row = q("price-extra-row")!;
     expect(row.querySelector("select")).toBeNull(); // 2件目以降も、最初の登録と同じボタン選択式
-    expect([...row.querySelectorAll('[data-testid="price-extra-rank-btn"]')].map((b) => b.textContent)).toEqual(["S", "A", "B", "C", "D"]);
+    expect([...row.querySelectorAll('[data-testid="price-extra-rank-btn"]')].map((b) => b.textContent)).toEqual(["S", "A", "B", "C", "D", "不明"]);
     await click([...row.querySelectorAll('[data-testid="price-extra-rank-btn"]')][3]); // B
     await type(row.querySelector('[data-testid="price-extra-yen"]') as HTMLInputElement, "900");
     await click(q("price-submit"));
@@ -472,7 +472,7 @@ describe("相場調査メモの画面", () => {
     expect(pos).toEqual([...pos].sort((x, y) => x - y));
     expect(q("price-optional")!.contains(q("market-card-set"))).toBe(true); // 任意項目は必須項目の下
     expect((q("price-date") as HTMLInputElement).value).toBe("2026-11-17");
-    expect([...q("price-rank")!.querySelectorAll("button")].map((b) => b.textContent!.trim())).toEqual(["S", "A", "B", "C", "D"]);
+    expect([...q("price-rank")!.querySelectorAll("button")].map((b) => b.textContent!.trim())).toEqual(["S", "A", "B", "C", "D", "不明"]);
     expect(q("price-rank")!.querySelector('[aria-checked="true"]')!.textContent!.trim()).toBe("A");
     expect((q("market-card-rarity") as HTMLInputElement).value).toBe("AR");
   });
@@ -724,7 +724,7 @@ describe("相場調査メモの画面", () => {
     const b = q("market-card-open")!.querySelector('[data-testid="rank-badge"]') as HTMLElement;
     expect(b.textContent).toBe("B");
     const { RankBadge } = await import("@/components/rank-badge");
-    const classes = ["S", "A", "B", "C", "D"].map((r) => {
+    const classes = ["S", "A", "B", "C", "D", "不明"].map((r) => {
       const d = document.createElement("div");
       document.body.appendChild(d);
       const root2 = createRoot(d);
@@ -734,7 +734,7 @@ describe("相場調査メモの画面", () => {
       d.remove();
       return c;
     });
-    expect(new Set(classes).size).toBe(5); // ランクごとに色が違う
+    expect(new Set(classes).size).toBe(6); // ランクごとに色が違う（不明は破線の無彩色）
     expect(classes.every((c) => /rounded-\[3px\] border/.test(c))).toBe(true); // 四角い枠
   });
 

@@ -82,7 +82,7 @@ export function CardIdentityFields({ v, onChange, known, masters = [], ids }: { 
       </label>
       <div className="grid grid-cols-2 gap-2">
         <div className="block text-sm">
-          <span className="text-[13px] font-medium">番号</span>
+          <span className="text-[13px] font-medium">商品コード</span>
           <ComboInput value={v.cardNumber} onChange={changeNumber} options={numOptions} className={FIELD} maxLength={20} testId={ids.number} />
         </div>
         <div className="block text-sm">
@@ -92,7 +92,7 @@ export function CardIdentityFields({ v, onChange, known, masters = [], ids }: { 
       </div>
       {choices.length > 1 && !choices.some((c) => nk(c) === nk(v.setName)) && (
         <div className="col-span-2 flex flex-wrap items-center gap-1.5 text-xs" data-testid="set-choices">
-          <span className="text-muted-foreground">この番号の収録セットを選択:</span>
+          <span className="text-muted-foreground">この商品コードの収録セットを選択:</span>
           {choices.map((c) => (
             <button
               key={c}

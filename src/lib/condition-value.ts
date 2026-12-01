@@ -2,8 +2,8 @@ import { normalizeGrade } from "@/lib/card-condition";
 
 /**
  * カードの状態を反映した相場評価（Stage 6K・純関数）。
- * 相場計算では詳細な5段階（A+・A・B+・B・C）を 3区分にまとめる（記録そのものは変えない）:
- *   A: 良好（A+ / A）／ B: 軽微な傷・使用感（B+ / B）／ C: 傷や状態不良が目立つ（C）
+ * 相場計算では詳細な5段階（S・A・B・C・D。2026-12 に旧 A+・A・B+・B・C から変換）を 3区分にまとめる（記録そのものは変えない。変換の前と同じ区分になる）:
+ *   A: 良好（S / A）／ B: 軽微な傷・使用感（B / C）／ C: 傷や状態不良が目立つ（D）
  * 状態が未選択・旧表記で対応づけられないものは、推測せず A（基準相場そのまま）として扱い、「状態未設定」と明示する。
  * 取得元の市場価格・手動の参考相場は変更しない。評価額は基準相場から導出するだけで、基準相場と補正後の評価額は別々に持つ。
  */
@@ -33,9 +33,9 @@ export function validateMultipliers(v: unknown): ConditionMultipliers | null {
 /** 詳細な状態 → 相場計算の3区分。対応づけられなければ null（未設定） */
 export function valuationGrade(condition: string): ValuationGrade | null {
   const g = normalizeGrade(condition);
-  if (g === "A+" || g === "A") return "A";
-  if (g === "B+" || g === "B") return "B";
-  if (g === "C") return "C";
+  if (g === "S" || g === "A") return "A";
+  if (g === "B" || g === "C") return "B";
+  if (g === "D") return "C";
   return null;
 }
 

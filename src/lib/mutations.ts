@@ -182,16 +182,17 @@ export function setFulfillment(
   applicationId: string,
   fulfillment: FulfillmentStatus,
   at: Date,
+  quantities?: Record<string, number>,
 ): AppData {
   const app = data.applications.find((a) => a.id === applicationId);
-  if (!app || app.result !== "won" || app.fulfillment === fulfillment) return data;
+  if (!app || app.result !== "won" || app.fulfillment === fulfillment || app.fulfillment === "declined" || fulfillment === "declined") return data;
   const hasPurchase = data.purchases.some((p) => p.applicationId === applicationId);
   return {
     ...data,
     applications: data.applications.map((a) => (a.id === applicationId ? { ...a, fulfillment } : a)),
     purchases:
       fulfillment === "purchased" && !hasPurchase
-        ? [...data.purchases, purchaseFromLottery(data, app, at)]
+        ? [...data.purchases, purchaseFromLottery(data, app, at, quantities)]
         : data.purchases,
     audit: withAudit(data, {
       actorProfileId,
@@ -202,6 +203,30 @@ export function setFulfillment(
       before: { fulfillment: app.fulfillment },
       after: { fulfillment },
     }),
+  };
+}
+
+/** 当選の辞退（モック用・2026-12）。未受取の当選だけ。購入記録は作らない */
+export function declineAward(data: AppData, actorProfileId: string, applicationId: string, at: Date): AppData {
+  const app = data.applications.find((a) => a.id === applicationId);
+  if (!app || app.result !== "won" || app.fulfillment === "purchased" || app.fulfillment === "declined") return data;
+  return {
+    ...data,
+    applications: data.applications.map((a) => (a.id === applicationId ? { ...a, fulfillment: "declined" } : a)),
+    audit: withAudit(data, { actorProfileId, at: at.toISOString(), entityType: "award_fulfillment", entityId: applicationId, action: "decline_award", before: { fulfillment: app.fulfillment }, after: { fulfillment: "declined" } }),
+  };
+}
+
+/** 辞退の取り消し（モック用）。辞退の前の状態は監査記録から戻す（無ければ未手続き） */
+export function undoDeclineAward(data: AppData, actorProfileId: string, applicationId: string, at: Date): AppData {
+  const app = data.applications.find((a) => a.id === applicationId);
+  if (!app || app.fulfillment !== "declined") return data;
+  const last = [...data.audit].reverse().find((e) => e.entityId === applicationId && e.action === "decline_award");
+  const prev = (last?.before as { fulfillment?: FulfillmentStatus } | undefined)?.fulfillment === "procedure_done" ? "procedure_done" : "none";
+  return {
+    ...data,
+    applications: data.applications.map((a) => (a.id === applicationId ? { ...a, fulfillment: prev } : a)),
+    audit: withAudit(data, { actorProfileId, at: at.toISOString(), entityType: "award_fulfillment", entityId: applicationId, action: "undo_decline_award", before: { fulfillment: "declined" }, after: { fulfillment: prev } }),
   };
 }
 
@@ -259,7 +284,7 @@ export function setLotterySkip(
 }
 
 /** 当選した抽選の商品明細から購入記録を作る（金額は不明=null） */
-function purchaseFromLottery(data: AppData, app: Application, at: Date): Purchase {
+function purchaseFromLottery(data: AppData, app: Application, at: Date, quantities?: Record<string, number>): Purchase {
   const lottery = data.lotteries.find((l) => l.id === app.lotteryId);
   return {
     id: newId("pur"),
@@ -268,7 +293,8 @@ function purchaseFromLottery(data: AppData, app: Application, at: Date): Purchas
     purchasedOn: { precision: "date_time", at: at.toISOString() },
     channel: lottery?.receiveMethod === "shipping" ? "shipping" : "store",
     source: "lottery",
-    items: (lottery?.items ?? []).map((i) => ({ productId: i.productId, quantity: i.quantity, unit: i.unit, amountPaid: null })),
+    // 実際に購入した数量（指定が無ければ抽選の数量）。0 の商品は明細を作らない（2026-12）
+    items: (lottery?.items ?? []).map((i) => ({ productId: i.productId, quantity: i.id && quantities?.[i.id] !== undefined ? Math.min(quantities[i.id], i.quantity) : i.quantity, unit: i.unit, amountPaid: null, lotteryItemId: i.id ?? null })).filter((i) => i.quantity > 0),
     note: "",
   };
 }

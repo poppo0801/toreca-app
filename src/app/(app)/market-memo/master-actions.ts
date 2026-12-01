@@ -98,6 +98,6 @@ export async function fillCardInfoAction(profileId: string, source: "zukan" | "m
     .update({ ...patch, updated_by_profile_id: profileId })
     .in("id", ids)
     .select("id");
-  if (error) return fail(error.code === "23505" ? "同じセット・番号・レアリティのカードがすでにあります（統合はできません）" : "保存できませんでした。もう一度お試しください");
+  if (error) return fail(error.code === "23505" ? "同じセット・商品コード・レアリティのカードがすでにあります（統合はできません）" : "保存できませんでした。もう一度お試しください");
   return { ok: true, updated: (data ?? []).length };
 }

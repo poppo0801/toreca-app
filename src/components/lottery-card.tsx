@@ -31,7 +31,7 @@ import { selectStoreDisplay } from "@/lib/applied-store";
 import { EligibilityMark } from "@/components/eligibility-mark";
 import { ResultButtons, ResultCountdownBadge } from "@/components/result-actions";
 import { WonRow } from "@/components/won-actions";
-import { displayPeriod, wonPeriodRows, myApplication, resultDayText, resultStage, wonProgress } from "@/lib/lottery-flow";
+import { displayPeriod, isAwardClosed, wonPeriodRows, myApplication, resultDayText, resultStage, wonProgress } from "@/lib/lottery-flow";
 import { scopedApplications } from "@/lib/profile-link";
 import { scrollToTop, scrollTopOf } from "@/lib/app-scroll";
 import { useBusy } from "@/lib/use-busy";
@@ -220,7 +220,7 @@ export function LotteryCard({
   const mineApp = myApplication(data, lottery.id, profile.id);
   // 当選タブの期間表示は、現在のユーザー＋紐づくサブの当選から（自分が当選していれば自分を優先。購入・受取が済んでいない当選を先に）
   const wonScoped = wonTab ? scopedApplications(data, lottery.id, viewScope).filter((a) => a.result === "won") : [];
-  const wonApp = wonTab ? (mineApp?.result === "won" ? mineApp : wonScoped.find((a) => a.fulfillment !== "purchased") ?? wonScoped[0]) : undefined;
+  const wonApp = wonTab ? (mineApp?.result === "won" ? mineApp : wonScoped.find((a) => !isAwardClosed(a.fulfillment)) ?? wonScoped[0]) : undefined;
   const won = wonApp ? wonProgress(lottery, wonApp, now) : null;
   const stage = appliedTab ? resultStage(lottery, now) : null;
   const deadlineText = lottery.applyDeadline.precision === "unknown" ? null : formatShort(lottery.applyDeadline);

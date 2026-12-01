@@ -42,8 +42,8 @@ describe("Stage 7F: カードの取得価格を集計へ反映", () => {
     const act = summarizeCards([card("1")], [hold("1", 1, "B")], [], [], null, { market: [...base, mk("1", "sale", 720, "B")] });
     expect(act[0].saleValue).toBe(720);
     expect(act[0].saleLines[0].source).toBe("market");
-    // 状態Cの実価格が無ければ推定（実価格として扱わない）
-    const c = summarizeCards([card("1")], [hold("1", 1, "C")], [], [], null, { market: [...base, mk("1", "sale", 720, "B")] });
+    // 状態D（評価の区分C）の実価格が無ければ推定（実価格として扱わない。2026-12 の S〜D 統一後）
+    const c = summarizeCards([card("1")], [hold("1", 1, "D")], [], [], null, { market: [...base, mk("1", "sale", 720, "B")] });
     expect(c[0].saleValue).toBe(650);
     expect(c[0].saleLines[0].source).toBe("multiplier");
   });

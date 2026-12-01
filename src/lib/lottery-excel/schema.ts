@@ -30,7 +30,7 @@ export const LIMIT_BASIS_LABELS: Record<string, string> = { unknown: "未確認"
 export const UNIT_LABELS: Record<string, string> = { box: "BOX", pack: "パック", set: "セット" };
 export const APPLY_STATUS_LABELS: Record<string, string> = { applied: "応募済み", cancelled: "取消", none: "未応募" };
 export const RESULT_LABELS: Record<string, string> = { pending: "未確認", won: "当選", lost: "落選", unknown: "不明" };
-export const FULFILLMENT_LABELS: Record<string, string> = { none: "なし", procedure_done: "手続き済み", purchased: "購入済み" };
+export const FULFILLMENT_LABELS: Record<string, string> = { none: "なし", procedure_done: "手続き済み", purchased: "購入済み", declined: "辞退" };
 export const LOGIC_LABELS: Record<string, string> = { and: "すべて必要", or: "いずれか" };
 export const TARGET_LABELS: Record<string, string> = Object.fromEntries(ANNOUNCE_TARGETS.map((t) => [t.code, t.label]));
 export const KIND_LABELS: Record<string, string> = { normal: "通常抽選", ongoing: "継続抽選", invite: "招待制販売" };

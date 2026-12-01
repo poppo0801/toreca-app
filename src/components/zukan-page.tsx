@@ -5,6 +5,7 @@ import Link from "next/link";
 import { loadIncompleteAction } from "@/app/(app)/market-memo/master-actions";
 import { MarketDailyView } from "@/components/market-daily-view";
 import { MarketMemoView } from "@/components/market-memo-view";
+import { SurveyHistoryView } from "@/components/survey-history-view";
 import { PageHeading } from "@/components/page-heading";
 import { ZukanView } from "@/components/zukan-view";
 import { IS_SUPABASE_MODE } from "@/lib/data-source";
@@ -37,6 +38,21 @@ function IncompleteLink() {
     <Link href="/market-memo/review" className="inline-flex min-h-8 shrink-0 items-center whitespace-nowrap text-xs font-medium text-warn" data-testid="review-link">
       未入力 {n}件 ›
     </Link>
+  );
+}
+
+/** 調査履歴（2026-12）: 系列・店舗を起点に、151図鑑・相場調査メモの調査記録を確認・更新する */
+export function MarketHistoryPage() {
+  return (
+    <>
+      <div className="mb-1 flex items-center justify-between gap-2">
+        <PageHeading navId="market-memo">調査履歴</PageHeading>
+        <Link href="/market-memo" className="inline-flex min-h-8 shrink-0 items-center whitespace-nowrap text-xs font-medium text-info" data-testid="history-back">
+          ‹ 相場調査メモ
+        </Link>
+      </div>
+      {IS_SUPABASE_MODE ? <SurveyHistoryView /> : NEEDS_LOGIN}
+    </>
   );
 }
 
