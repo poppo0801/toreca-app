@@ -49,6 +49,10 @@ export async function budgetRemainingJpy(db: Db, householdId: string, now: Date,
 export async function runAutonomousInCron(o: { db: Db; householdId: string; now: Date; /** 互換のため残す（調査機会は発売日の近さから決める） */ hours?: ReadonlyArray<number | null | undefined>; extractor: LotteryExtractor | null }): Promise<AutonomousHookResult> {
   // 開発環境、または本番で明示的に許可（AUTONOMOUS_COLLECTION=on）されたときだけ。それ以外は何もしない（探索のコードも読み込まない）
   if (process.env.TOREMANE_ENV !== "local" && process.env.AUTONOMOUS_COLLECTION !== "on") return { status: "disabled" };
+  // 2026-12（新方式の単独運用）: 自律探索は旧方式のAI（検索・読み取り）による収集。新方式が判断の主体のときは動かさない（費用を発生させない）。
+  // 新方式の切替（NEW_AI_LAUNCH）の後は、自律探索の結果は登録・除外に使われず、費用だけが掛かっていた（12/1〜2 で約¥76）
+  const { legacyMayDecide, loadDecisionEngine } = await import("@/lib/server/decision-engine");
+  if (!legacyMayDecide((await loadDecisionEngine(o.db, o.householdId)).engine)) return { status: "disabled" };
   try {
     // 調査機会: 新商品の発売前後の繁忙期は多く、通常は少なく。発売日は商品マスターから読む（店舗・系列・検索語は決めない）
     const today = new Date(o.now.getTime() + 9 * 3600_000).toISOString().slice(0, 10);

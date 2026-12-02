@@ -85,7 +85,9 @@ export interface ShadowWorkerDeps {
    */
   /** NEW_AI_LAUNCH: 新方式の自動の確定（auto-apply.ts）。candidate は登録案の保存の後に1候補、sweep は実行の最初に未反映の候補を見直す。結果は理由コード（記録用） */
   autoApply?: { candidate: (householdId: string, candidateId: string) => Promise<string>; sweep: (workerId: string) => Promise<number> };
-  proposalJob?: (a: { householdId: string; candidate: CandidateRow; settings: ProposalJobSettings; spentTodayJpy: number; remainingJpy: number; /** AUTONOMY_RESTORATION（再開）: 1回の実行を安全に終えるべき時刻・同じジョブで完了した項目・同じジョブで使った費用 */ runDeadlineMs?: number; doneItems?: number[]; spentOnJobJpy?: number }) => Promise<ProposalJobResult>;
+  /** 2026-12: 一次判定だけを行う（実行の最初に、待ちの候補をまとめて判定する。対象外は詳しい調査をせずに除外・締切と深さを保存） */
+  triageJob?: (a: { householdId: string; candidate: CandidateRow; evidenceHash: string; settings: ProposalJobSettings; spentTodayJpy: number; remainingJpy: number }) => Promise<{ outcome: string; costJpy: number }>;
+  proposalJob?: (a: { householdId: string; candidate: CandidateRow; settings: ProposalJobSettings; spentTodayJpy: number; remainingJpy: number; /** 一次判定の対象の証拠（ジョブの evidence_hash） */ evidenceHash?: string; /** AUTONOMY_RESTORATION（再開）: 1回の実行を安全に終えるべき時刻・同じジョブで完了した項目・同じジョブで使った費用 */ runDeadlineMs?: number; doneItems?: number[]; spentOnJobJpy?: number }) => Promise<ProposalJobResult>;
   imageVerify?: (a: { householdId: string; candidateId: string; readings: ImageReading[]; refs: string[]; budgetJpy: number }) => Promise<ImageVerification>;
 }
 
@@ -102,6 +104,8 @@ export interface ShadowWorkerResult {
   byReason: Record<string, number>;
   /** NEW_AI_LAUNCH: 実行の最初の見直しで反映した候補の数 */
   autoSwept?: number;
+  /** 2026-12: 実行の最初の一次判定の結果（件数） */
+  triaged?: Record<string, number>;
 }
 
 type RpcResult = { data: unknown; error: { message: string } | null };
@@ -205,6 +209,87 @@ export async function unconfirmedReserveJpy(db: Db, householdId: string, perCase
   }
 }
 
+/** 世帯の残額（日次・月次・通算の最小。未確定の試行の引当を差し引く）。読み取りに失敗したら ok=false（呼ばない） */
+export async function householdLeftJpy(db: Db, householdId: string, st: ShadowSettingsRow, exceptIds: string[], d: Date): Promise<{ ok: true; left: number; spentDay: number } | { ok: false }> {
+  const [day1, month1] = await Promise.all([rpc(db)("shadow_spent", { p_household: householdId, p_since: jstDayStart(d).toISOString() }), rpc(db)("shadow_spent", { p_household: householdId, p_since: jstMonthStart(d).toISOString() })]);
+  if (day1.error || month1.error) return { ok: false };
+  const spentDay = Number(day1.data ?? 0);
+  const uncDay = await unconfirmedReserveJpy(db, householdId, st.per_case_cap_jpy, exceptIds, jstDayStart(d).toISOString());
+  const uncAll = await unconfirmedReserveJpy(db, householdId, st.per_case_cap_jpy, exceptIds);
+  let left = Math.min(st.daily_budget_jpy - spentDay - uncDay, st.monthly_budget_jpy - Number(month1.data ?? 0) - uncAll);
+  if (st.total_budget_jpy !== null && st.total_budget_jpy !== undefined) {
+    const tot = await rpc(db)("shadow_spent", { p_household: householdId, p_since: st.total_since ?? "1970-01-01T00:00:00Z" });
+    if (tot.error) return { ok: false };
+    left = Math.min(left, st.total_budget_jpy - Number(tot.data ?? 0) - uncAll);
+  }
+  return { ok: true, left, spentDay };
+}
+
+/** 1回の実行で一次判定する候補の上限と、使う時間の上限（1件 ¥0.1〜0.5・数秒。流入 1日50〜70件 を、実行ごとの少数の判定で上回る） */
+export const TRIAGE_PER_RUN = 12;
+export const TRIAGE_CONCURRENCY = 4;
+export const TRIAGE_TIME_MS = 60_000;
+
+/**
+ * 一次判定のまとめ処理（2026-12）。待ちのジョブの候補のうち、同じ証拠でまだ一次判定していないものを、古い順に判定する。
+ * 対象外で除外した（または自動の確定が止まっていて候補に残した）候補のジョブは閉じる（詳しい調査をしない）。費用は世帯の予算（排他の中で残額を確認）から。
+ */
+export async function triagePass(db: Db, triageJob: NonNullable<ShadowWorkerDeps["triageJob"]>, workerId: string, now: () => Date, timeLeft: () => number): Promise<Record<string, number>> {
+  const out: Record<string, number> = {};
+  const bump = (k: string): void => {
+    out[k] = (out[k] ?? 0) + 1;
+  };
+  const started = now().getTime();
+  const q = await table(db, "shadow_jobs").select("id,household_id,candidate_id,evidence_hash,created_at").eq("status", "queued").order("created_at", { ascending: true }).limit(120);
+  const jobs0 = (q.data ?? []) as { id: string; household_id: string; candidate_id: string; evidence_hash: string; created_at: string }[];
+  if (!jobs0.length) return out;
+  // 同じ候補に複数のジョブ（古い証拠と新しい証拠）があれば、新しいジョブの証拠で判定する
+  const latest = new Map<string, (typeof jobs0)[number]>();
+  for (const j of jobs0) if (!latest.has(j.candidate_id) || latest.get(j.candidate_id)!.created_at <= j.created_at) latest.set(j.candidate_id, j);
+  const ids = [...latest.keys()];
+  const cands = ((await table(db, "collection_candidates").select("id,status,x_post_id,source_url,last_good,draft").in("id", ids.slice(0, 120))).data ?? []) as (CandidateRow & { status: string })[];
+  const byId = new Map(cands.map((c) => [c.id, c]));
+  const todo = [...latest.values()].filter((j) => {
+    const c = byId.get(j.candidate_id);
+    return !!c && c.status === "pending" && !((c.draft as { triage?: { v?: number; hash?: string } } | null)?.triage?.hash === j.evidence_hash);
+  });
+  const byHh = new Map<string, typeof todo>();
+  for (const j of todo) byHh.set(j.household_id, [...(byHh.get(j.household_id) ?? []), j]);
+  for (const [hid, list] of byHh) {
+    const st = await loadShadowSettings(db, hid);
+    if (!st || !st.enabled) { bump("disabled"); continue; }
+    if (st.valid_until && now().getTime() >= new Date(st.valid_until).getTime()) { bump("expired"); continue; }
+    const lock = await rpc(db)("shadow_budget_lock", { p_household: hid, p_worker: workerId, p_seconds: 150 });
+    if (lock.error || lock.data !== true) { bump("budget_locked"); continue; }
+    try {
+      const queue = list.slice(0, TRIAGE_PER_RUN);
+      for (let i = 0; i < queue.length; i += TRIAGE_CONCURRENCY) {
+        if (now().getTime() - started > TRIAGE_TIME_MS || timeLeft() < 120_000) { bump("time"); break; }
+        const b = await householdLeftJpy(db, hid, st, [], now());
+        if (!b.ok || !(b.left > 0.5 * TRIAGE_CONCURRENCY)) { bump("budget"); break; }
+        const batch = queue.slice(i, i + TRIAGE_CONCURRENCY);
+        const each = b.left / batch.length; // 同時に呼ぶ判定で、同じ残額を二重に使わない
+        const rs = await Promise.all(batch.map(async (j) => {
+          const c = byId.get(j.candidate_id)!;
+          const r = await triageJob({ householdId: hid, candidate: { id: c.id, x_post_id: c.x_post_id ?? null, source_url: c.source_url ?? null, last_good: c.last_good, draft: c.draft }, evidenceHash: j.evidence_hash, settings: st, spentTodayJpy: b.spentDay, remainingJpy: each }).catch(() => ({ outcome: "error", costJpy: 0 }));
+          bump(r.outcome);
+          if (r.outcome === "excluded" || r.outcome === "held" || r.outcome === "not_pending") await table(db, "shadow_jobs").update({ status: "done", locked_by: null, lease_until: null, updated_at: now().toISOString() }).eq("id", j.id).eq("status", "queued");
+          return r;
+        }));
+        if (rs.some((r) => r.outcome === "record_failed")) {
+          // 費用を記録できない: 予算の根拠が失われるため、この世帯のシャドーを止める（従来の記録の失敗と同じ）
+          await table(db, "shadow_settings").update({ enabled: false }).eq("household_id", hid).then(() => undefined, () => undefined);
+          return out;
+        }
+        if (rs.some((r) => r.outcome === "gate")) break;
+      }
+    } finally {
+      await rpc(db)("shadow_budget_unlock", { p_household: hid, p_worker: workerId }).then(() => undefined, () => undefined);
+    }
+  }
+  return out;
+}
+
 export async function runShadowWorker(deps: ShadowWorkerDeps): Promise<ShadowWorkerResult> {
   const { db, workerId } = deps;
   // 判断モデルの全ての呼び出し（再試行・再評価を含む）を、共通のハード上限で数える
@@ -223,6 +308,8 @@ export async function runShadowWorker(deps: ShadowWorkerDeps): Promise<ShadowWor
 
   // NEW_AI_LAUNCH: 判断・照合が済んでいて未反映の候補を反映する（AIなし。ロックが取れない・無効なら何もしない）
   if (deps.autoApply) res.autoSwept = await deps.autoApply.sweep(workerId).catch(() => 0);
+  // 2026-12: 一次判定（元投稿だけを読む安価な判断）を、待ちの候補にまとめて先に行う。対象外はここで除外し、締切（優先順位）と調査の深さを決める
+  if (deps.triageJob && deps.proposalJob) res.triaged = await triagePass(db, deps.triageJob, workerId, now, () => budgetMs - (now().getTime() - t0)).catch(() => ({ error: 1 }));
   // 待ち行列の優先順位（EVIDENCE_UTILIZATION。AIなし・費用0）: 締切を過ぎた候補は閉じ、締切が近い・確認待ち・未評価の候補を先に
   if (deps.proposalJob) await prioritizeShadowQueue(db, now());
   const leased = await rpc(db)("shadow_lease", { p_worker: workerId, p_limit: deps.limit ?? 3, p_lease_seconds: Math.ceil((jobTimeout * 2 + 15_000) / 1000) });
@@ -362,7 +449,7 @@ export async function runShadowWorker(deps: ShadowWorkerDeps): Promise<ShadowWor
         const spentOnJobJpy = prev.reduce((s, x) => s + Number(x.cost_jpy ?? 0), 0);
         const resumes = prev.filter((x) => x.record?.status === "partial").length;
         const runDeadlineMs = t0 + budgetMs - 8_000; // 1回の実行（関数の時間枠）を安全に終えるべき時刻。調査の締切ではない
-        const pr = await deps.proposalJob({ householdId: j.household_id, candidate: { id: cand.id, x_post_id: cand.x_post_id ?? null, source_url: cand.source_url ?? null, last_good: cand.last_good }, settings: st, spentTodayJpy: spentDay, remainingJpy: left1, runDeadlineMs, ...(doneItems.length ? { doneItems } : {}), ...(spentOnJobJpy > 0 ? { spentOnJobJpy } : {}) });
+        const pr = await deps.proposalJob({ householdId: j.household_id, candidate: { id: cand.id, x_post_id: cand.x_post_id ?? null, source_url: cand.source_url ?? null, last_good: cand.last_good, draft: cand.draft }, evidenceHash: j.evidence_hash, settings: st, spentTodayJpy: spentDay, remainingJpy: left1, runDeadlineMs, ...(doneItems.length ? { doneItems } : {}), ...(spentOnJobJpy > 0 ? { spentOnJobJpy } : {}) });
         if (!pr.ok) {          bump(res.byReason, pr.reason.slice(0, 40));
           // 失敗でも、すでにかかった費用・実行の痕跡は記録する（記録しないと予算から漏れる）。AIを呼んでいない失敗（費用0）は記録しない
           if ((pr.costJpy ?? 0) > 0) {
@@ -382,7 +469,14 @@ export async function runShadowWorker(deps: ShadowWorkerDeps): Promise<ShadowWor
             for (const r of jobs.slice(n)) await requeue(r, new Date(now().getTime() + 60 * 60_000), pr.fatal, false);
             return { ...res, stoppedBy: "provider_error", notAllowedReason: pr.fatal };
           }
-          if (pr.reason.startsWith("gate:") || pr.reason.startsWith("ticket:")) await finish(j, "skipped", pr.reason.slice(0, 60)); // 許可されていない: AIは1回も呼んでいない
+          if (pr.reason === "triage_record_failed") {
+            // 一次判定の費用を記録できなかった: 記録できない費用を重ねない（従来の記録の失敗と同じく停止）
+            await table(db, "shadow_settings").update({ enabled: false }).eq("household_id", j.household_id).then(() => undefined, () => undefined);
+            for (const r of jobs.slice(n)) await requeue(r, new Date(now().getTime() + 60 * 60_000), "record_failed", false);
+            return { ...res, stoppedBy: "record_failed" };
+          }
+          if (pr.reason.startsWith("triage_")) await finish(j, "done", null); // 一次判定で対象外（除外済み・自動の確定が止まっていて候補に残した）・候補が処理済み。費用は一次判定の記録に計上済み
+          else if (pr.reason.startsWith("gate:") || pr.reason.startsWith("ticket:")) await finish(j, "skipped", pr.reason.slice(0, 60)); // 許可されていない: AIは1回も呼んでいない
           else if (pr.reason === "budget_per_case_exhausted") await finish(j, "done", "budget_per_case_exhausted"); // 再開をまたいで1候補の上限に達した（未完了の項目は記録に残る）
           else if (pr.reason === "budget") await requeue(j, nextJstDay(now()), "budget", false);
           else if (pr.reason === "budget_run") await requeue(j, new Date(now().getTime() + 10 * 60_000), "budget_run", false); // この実行の残りの枠が無いだけ（候補の上限ではない）
@@ -390,7 +484,7 @@ export async function runShadowWorker(deps: ShadowWorkerDeps): Promise<ShadowWor
           else if (j.attempts >= j.max_attempts) await finish(j, "failed", pr.reason.slice(0, 60));
           else await requeue(j, new Date(now().getTime() + Math.min(60, 2 ** j.attempts) * 60_000), pr.reason.slice(0, 60), true);
           continue;
-        }        const recP = { v: 1, kind: "proposal_shadow", at: now().toISOString(), status: pr.status, proposals: pr.proposals, inserted: pr.inserted, costJpy: pr.costJpy, stopped: pr.stopped, decisions: pr.decisions, revisions: pr.revisions, diagnostics: pr.diagnostics, basisAt: pr.basisAt, search: pr.trace.tools.search === "offered", liveFetch: pr.trace.tools.liveFetch === "offered", trace: pr.trace, ...(pr.items?.length ? { items: pr.items } : {}), ...(pr.doneItems ? { doneItems: pr.doneItems } : {}), ...(pr.pendingItems?.length ? { pendingItems: pr.pendingItems } : {}), ...(pr.totalItems !== undefined ? { totalItems: pr.totalItems } : {}), ...(pr.interruptedItems?.length ? { interruptedItems: pr.interruptedItems } : {}), ...(resumes ? { resumes } : {}) };
+        }        const recP = { v: 1, kind: "proposal_shadow", at: now().toISOString(), status: pr.status, ...(pr.effort ? { effort: pr.effort } : {}), ...(pr.escalated?.length ? { escalated: pr.escalated } : {}), proposals: pr.proposals, inserted: pr.inserted, costJpy: pr.costJpy, stopped: pr.stopped, decisions: pr.decisions, revisions: pr.revisions, diagnostics: pr.diagnostics, basisAt: pr.basisAt, search: pr.trace.tools.search === "offered", liveFetch: pr.trace.tools.liveFetch === "offered", trace: pr.trace, ...(pr.items?.length ? { items: pr.items } : {}), ...(pr.doneItems ? { doneItems: pr.doneItems } : {}), ...(pr.pendingItems?.length ? { pendingItems: pr.pendingItems } : {}), ...(pr.totalItems !== undefined ? { totalItems: pr.totalItems } : {}), ...(pr.interruptedItems?.length ? { interruptedItems: pr.interruptedItems } : {}), ...(resumes ? { resumes } : {}) };
         // 実行台帳の行の上限（8,000バイト）を超えるときは、試行の要約を減らす（費用の記録自体は失わない）
         while (JSON.stringify(recP).length > 7000 && (recP as { items?: unknown[] }).items?.length) (recP as { items?: unknown[] }).items!.pop();
         const rowP = { household_id: j.household_id, job_id: j.id, candidate_id: j.candidate_id, prompt_version: "proposal-shadow", model_id: "proposal-shadow", status: pr.status, attempts: 1, cost_jpy: pr.costJpy, latency_ms: now().getTime() - t1, structure_new: "proposal_shadow", structure_legacy: null, opportunity_count: pr.decisions.register ?? 0, record: recP };

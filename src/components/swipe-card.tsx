@@ -323,12 +323,12 @@ function SwipeDialogs({ lottery, dialog, onClose, onRun, onRunWait }: { lottery:
   const mine = myApplication(data, lottery.id, profile.id);
 
   const [qty, setQty] = useState(false);
-  const record = async (to: "procedure_done" | "purchased", quantities?: Record<string, number>) => {
+  const record = async (to: "procedure_done" | "purchased", quantities?: Record<string, number>, receivedOn?: string) => {
     if (!mine || busy) return;
     // 受取で数量の入力が要る抽選は、数量の入力へ進む（2026-12）
     if (to === "purchased" && !quantities && needsQuantityInput(receiveTargets(lottery, mine))) return setQty(true);
     setBusy(true);
-    const r = quantities ? await actions.setFulfillment(mine.id, to, quantities) : await actions.setFulfillment(mine.id, to);
+    const r = receivedOn ? await actions.setFulfillment(mine.id, to, quantities, receivedOn) : quantities ? await actions.setFulfillment(mine.id, to, quantities) : await actions.setFulfillment(mine.id, to);
     setBusy(false);
     onClose();
     // 購入と受取が分かれている抽選は、ダイアログで確認してから確定する（通常のUndo猶予は設けない）
@@ -386,9 +386,9 @@ function SwipeDialogs({ lottery, dialog, onClose, onRun, onRunWait }: { lottery:
             setQty(false);
             onClose();
           }}
-          onSubmit={async (q) => {
+          onSubmit={async (q, day) => {
             setQty(false);
-            await record("purchased", q);
+            await record("purchased", q, day);
             return null;
           }}
         />

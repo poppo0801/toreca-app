@@ -260,8 +260,8 @@ export async function setResultAction(applicationId: string, result: ResultStatu
   return mutate((c) => setResult(c.db, applicationId, result, actor));
 }
 
-export async function setFulfillmentAction(applicationId: string, fulfillment: FulfillmentStatus, actor: string | null, quantities?: Record<string, number>): Promise<MutationResult> {
-  return mutate((c) => setFulfillment(c.db, applicationId, fulfillment, actor, quantities));
+export async function setFulfillmentAction(applicationId: string, fulfillment: FulfillmentStatus, actor: string | null, quantities?: Record<string, number>, receivedOn?: string): Promise<MutationResult> {
+  return mutate((c) => setFulfillment(c.db, applicationId, fulfillment, actor, quantities, receivedOn));
 }
 
 /** 当選の辞退（2026-12）。購入記録・収支を作らず、辞退の記録（系列・店舗・日時・利用者）を残す */

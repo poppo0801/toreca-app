@@ -80,6 +80,8 @@ export interface CandidateRow {
   x_post_id?: string | null;
   source_url?: string | null;
   last_good?: unknown;
+  /** 候補の draft（一次判定 draft.triage を読むため。無ければ一次判定なし） */
+  draft?: unknown;
 }
 
 /** 保存済みの原文（StoredEvidence）を、新AIの入力（保存済みの公開投稿）へ。収集時の linkMap をそのまま渡す */

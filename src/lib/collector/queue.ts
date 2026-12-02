@@ -80,6 +80,16 @@ export function shouldReanalyzeOnListChange(oldDueAt: string | null, newDueAt: s
   return new Date(oldDueAt).getTime() !== new Date(newDueAt).getTime();
 }
 
+/**
+ * 一覧の表示が変わった既存の候補を再解析するか（2026-12）。
+ *  - 確認待ち・登録済み・重複（live）と、AIで判断済み（旧方式の下書き・新方式の一次判定/確定・取得済み・利用者の一括整理）の除外は、締切が変わったとき（有意な更新）だけ
+ *  - AIで判断していない除外（一覧の表示だけで事前に除外したもの）は、事前の除外に当たらなくなったら再解析する（従来どおり）
+ */
+export function listReopen(a: { live: boolean; skipped: boolean; analyzed: boolean; prescreened: boolean; oldDue: string | null; newDue: string | null }): boolean {
+  if ((a.live || (a.skipped && a.analyzed)) && shouldReanalyzeOnListChange(a.oldDue, a.newDue)) return true;
+  return a.skipped && !a.analyzed && !a.prescreened;
+}
+
 // ---------------------------------------------------------------- 定期収集の実行時刻（日本時間の指定時刻を過ぎていて、今日はまだ収集していなければ実行）
 export function scheduledInstant(now: Date, hourJst: number): Date {
   const ymd = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Tokyo", year: "numeric", month: "2-digit", day: "2-digit" }).format(now);

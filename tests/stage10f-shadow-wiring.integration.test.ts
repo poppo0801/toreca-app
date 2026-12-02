@@ -20,7 +20,12 @@ import { adminClient, cleanupTestUsers, dbTestsEnabled, signInTestUser } from ".
 
 const NOW = new Date();
 const robots: SafeFetchResult = { ok: false, code: "robots", message: "このサイトはロボットによるページ取得を許可していません。" };
-const TEXT = "ポケモンカード 拡張パック 抽選販売 サンプル電機 三宮店 11/30(月) 23:59まで 兵庫県 応募する";
+// 締切は実行日から10日後（日付を固定すると、その日を過ぎたときに一覧の表示の事前の除外に当たり、AIを呼ぶ前に除外される＝試験の前提が崩れる。2026-12-02 に 11/30 固定で失敗していた）
+const DUE = ((): string => {
+  const j = new Date(Date.now() + 10 * 86_400_000 + 9 * 3_600_000);
+  return `${j.getUTCMonth() + 1}/${j.getUTCDate()}(${"日月火水木金土"[j.getUTCDay()]})`;
+})();
+const TEXT = `ポケモンカード 拡張パック 抽選販売 サンプル電機 三宮店 ${DUE} 23:59まで 兵庫県 応募する`;
 const ON = { TOREMANE_ENV: "local", SHADOW_JUDGMENT: "on" };
 const cfgOn = (over: Partial<ShadowConfig> = {}) => (): ShadowConfig => ({ ...shadowConfig(ON), maxPerWindow: 100, ...over });
 const TABLES = ["lotteries", "applications", "collection_candidates", "case_judgments", "notification_deliveries"];

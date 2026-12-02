@@ -24,10 +24,10 @@ const EMPTY: Counts = { shrink: 0, no_shrink: 0, unknown: 0 };
  * （複数BOXで状態が違うときは状態ごとに数量を分ける。合計が購入数量以下）。受け取っていない分は記録に含めない。
  * 系列の「BOX販売形態」は応募判断の目安で、ここで記録する実際の状態とは別。
  */
-export function BoxReceiptDialog({ items, onClose }: { items: ReceiptItem[]; onClose: () => void }) {
+export function BoxReceiptDialog({ items, initialDate, onClose }: { items: ReceiptItem[]; /** 受取の記録で選んだ受取日（2026-12） */ initialDate?: string; onClose: () => void }) {
   const { profile } = useApp();
   const [counts, setCounts] = useState<Record<string, Counts>>({});
-  const [date, setDate] = useState(() => jstToday(new Date()));
+  const [date, setDate] = useState(() => initialDate ?? jstToday(new Date()));
   const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);

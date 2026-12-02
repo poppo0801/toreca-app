@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { receiptError, SHRINK_STATES, type ReceiptState } from "@/lib/product-kind";
-import { mapDbError, type Db, type ServiceResult } from "@/lib/server/lottery-service";
+import { alignLotteryPurchaseDate, mapDbError, type Db, type ServiceResult } from "@/lib/server/lottery-service";
 
 /**
  * BOXの受取（シュリンク状態の記録）。認証済み(RLS適用)のクライアントを受け取る。
@@ -48,11 +48,18 @@ export async function recordBoxReceipt(
   if (!/^\d{4}-\d{2}-\d{2}$/.test(receivedOn)) return fail("受取日の形式が正しくありません");
   const parsed = z.array(stateSchema).max(3).safeParse(states.filter((s) => s.quantity > 0));
   if (!parsed.success) return fail("数量は1以上の整数で入力してください");
-  const { data: item } = await db.from("purchase_items").select("quantity,unit").eq("id", purchaseItemId).maybeSingle();
+  const { data: item } = await db.from("purchase_items").select("quantity,unit,purchase_id").eq("id", purchaseItemId).maybeSingle();
   if (!item) return fail("対象のデータが見つかりません");
   if (item.unit !== "box") return fail("BOXの購入だけ、シュリンク状態を記録できます");
   const err = receiptError(parsed.data as ReceiptState[], item.quantity);
   if (err) return fail(err);
   const { error } = await any(db).rpc("record_box_receipt", { p_purchase_item_id: purchaseItemId, p_actor: actor, p_received_on: receivedOn, p_states: parsed.data });
-  return error ? fail(mapDbError(error)) : ok(undefined);
+  if (error) return fail(mapDbError(error));
+  // 2026-12: 抽選の当選から作った購入記録は、受取日を購入記録の日付にする（収支・コレクションの購入日と一致させる）。未来の日付は変えない
+  const today = new Date(Date.now() + 9 * 3_600_000).toISOString().slice(0, 10);
+  if (item.purchase_id && receivedOn <= today) {
+    const al = await alignLotteryPurchaseDate(db, { purchaseId: item.purchase_id }, receivedOn, actor);
+    if (!al.ok) return fail(`受取の状態は記録しましたが、購入記録の日付を受取日にできませんでした（${al.error}）`);
+  }
+  return ok(undefined);
 }

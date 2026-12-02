@@ -9,7 +9,7 @@ import { judgeRelevance, normalizeUrl, parseListHints, parseListing, looksLikeLo
 import { remainingPosts, X_COST_PER_POST_JPY, type QuotedPost, type XPost, type XProfile } from "@/lib/collector/x-posts";
 import { isReady } from "@/lib/collector/ready";
 import { extractPageText } from "@/lib/ai/page-text";
-import { PROMPT_VERSION, type LotteryExtractor } from "@/lib/ai/provider";
+import { ExtractorError, PROMPT_VERSION, type LotteryExtractor } from "@/lib/ai/provider";
 import { buildDraft, findDuplicates, urlIdentity } from "@/lib/lottery-match";
 import { autoDedupeKey } from "@/lib/lottery-dedupe-key";
 import type { LotteryInput } from "@/lib/lottery-input";
@@ -25,7 +25,7 @@ import { enrichXPost, LINKED_PAGE_MAX_CHARS, makeXRichFetcher, type FetchControl
 import { DEFAULT_RUN_LIMITS, HostThrottle, RunFetchBudget } from "@/lib/collector/fetch-control";
 import { addFullPage, carryFullPages, rememberFullPages, toQueuedPage } from "@/lib/server/collector/collected-docs";
 import { researchViewOf } from "@/lib/server/collector/page-view";
-import { MAX_ATTEMPTS as QUEUE_MAX_ATTEMPTS, backoffMs, budgetCallsLeft, reserveEstimateJpy, isoToFlex, jstDayString, priorityScore, detectCancel, diffAgainstLottery, hashNormalized, normalizeForHash, isNewRound, classifyFailure, FAIL_KIND_LABEL, shouldReanalyzeOnListChange, type FailKind, type FieldChange } from "@/lib/collector/queue";
+import { MAX_ATTEMPTS as QUEUE_MAX_ATTEMPTS, backoffMs, budgetCallsLeft, reserveEstimateJpy, isoToFlex, jstDayString, priorityScore, detectCancel, diffAgainstLottery, hashNormalized, normalizeForHash, isNewRound, classifyFailure, FAIL_KIND_LABEL, listReopen, type FailKind, type FieldChange } from "@/lib/collector/queue";
 import { runMemoPass } from "@/lib/server/collector/memos";
 import { saveCandidateRows } from "@/lib/server/collector/save-rows";
 import { excludedChainReason, matchExcludedChain, type ExcludedChain } from "@/lib/collector/chain-exclusion";
@@ -374,6 +374,9 @@ const COLLECTOR_HOURLY_RATE = 120;
  *  - 1時間あたりの速度制限（外部APIの負荷対策）
  */
 export async function aiAllowance(deps: CollectDeps, perRun: number): Promise<{ allowed: number; note: string; stop: "budget" | "auto_off" | "hourly" | "none_ai" | null }> {
+  // 2026-12: 新方式が判断の主体のときは、旧方式のAI読み取りを呼ばない（取得と原文の保存だけ）。旧方式のAI予算・速度制限は関係しない
+  deps.decisionEngine ??= (await loadDecisionEngine(deps.db, deps.householdId)).engine;
+  if (!legacyMayDecide(deps.decisionEngine)) return { allowed: perRun, note: "", stop: null };
   if (!deps.extractor) return { allowed: 0, note: "AIが未設定のため、読み取りは行いません", stop: "none_ai" };
   if (deps.extractor.engine !== "anthropic") return { allowed: perRun, note: "", stop: null };
   let budgetLeft = Number.POSITIVE_INFINITY;
@@ -486,6 +489,20 @@ function xpostSnapshot(q: QueuedPayload["queued"], evidence: Partial<Record<stri
   };
 }
 
+/**
+ * 新方式が判断の主体のとき（2026-12 新方式の単独運用）の読み取り役。旧方式のAIを呼ばない。
+ * 取得（投稿本文・リンク先・画像の参照・告知ページ）は extractFor の通常の経路で行われ、読み取りの段でこの印を返す。
+ * processCandidate は印を見て、原文を保存し「新方式（AI）の判断待ち」として新方式へ渡す（旧方式の下書き・判定・費用なし）。
+ */
+export const COLLECT_ONLY = "__collect_only__";
+export const collectOnlyExtractor: LotteryExtractor = {
+  engine: "mock",
+  extract: async () => {
+    throw new ExtractorError("no_result", COLLECT_ONLY);
+  },
+};
+export const isCollectOnly = (r: ExtractResult): boolean => !r.ok && r.message === COLLECT_ONLY;
+
 /** 取得とAI読み取り(通信が中心の処理)。複数の候補を並行して実行できる。判定・登録は processCandidate が順番に行う */
 async function extractFor(deps: CollectDeps, q: QueuedPayload["queued"]): Promise<ExtractResult> {
   let result: ExtractResult;
@@ -559,7 +576,7 @@ async function extractFor(deps: CollectDeps, q: QueuedPayload["queued"]): Promis
       const plan = await altPlanFor(deps.db, deps.householdId, q.url, deps.now).catch(() => null);
       if (plan?.skipFetch) {
         const alt = await extractFromRequest({ kind: "text", text: listText, sourceUrl: q.url, now: deps.now }, "text", extractor, deps.now, ["取得が制限されている応募先のため、まとめサイトの一覧の表示（二次情報）から読み取りました"]);
-        if (alt.ok) {
+        if (alt.ok || isCollectOnly(alt)) { // 新方式の単独運用: 一覧の表示（二次情報）を原文として新方式へ渡す
           q.viaList = true;
           q.viaKind = plan.failKind;
           q.altSkipped = true;
@@ -617,7 +634,7 @@ async function extractFor(deps: CollectDeps, q: QueuedPayload["queued"]): Promis
     // 取得が制限された外部ページ（ロボット制限）は回避しない。代わりに、取得できたまとめサイトの一覧の表示（二次情報）から読み取る
     if (!result.ok && result.code === "fetch_failed" && q.kind === "web_page" && ["robots", "js_render"].includes(classifyFailure(result.message).kind) && listText.length >= 25) {
       const alt = await extractFromRequest({ kind: "text", text: listText, sourceUrl: q.url, now: deps.now }, "text", extractor, deps.now, ["取得が制限されたページのため、まとめサイトの一覧の表示（二次情報）から読み取りました"]);
-      if (alt.ok) {
+      if (alt.ok || isCollectOnly(alt)) { // 新方式の単独運用: 一覧の表示（二次情報）を原文として新方式へ渡す
         q.viaList = true;
         q.viaKind = classifyFailure(result.message).kind;
         result = alt;
@@ -791,6 +808,17 @@ async function processCandidate(deps: CollectDeps, data: AppData, cond: Collecti
     }
   };
 
+  // 2026-12: 新方式の単独運用。旧方式のAIは呼んでいない（取得と原文の保存だけ）。新方式の判断を待つ（ジョブの投入は呼び出し側）
+  if (isCollectOnly(result)) {
+    const collectedOnly = { at: nowIso, kind: q.kind };
+    // 登録済みの抽選の再確認（候補に抽選が結び付いている）は、候補の状態（登録済み・重複）と、それまでの記録（自動の確定など）を変えない。既存の確定値は自動で変えない
+    if (c.lottery_id) {
+      const { queued: _q, ...prev } = ((c.draft as Record<string, unknown> | null) ?? {}) as Record<string, unknown>;
+      void _q;
+      await finish("review", { reasons: ["再確認: 内容の変更を取得しました（新方式（AI）の判断待ち・既存の抽選は変更していません）"], draft: { ...prev, collectedOnly } as unknown as Json });
+    } else await finish("review", { status: "pending", reasons: ["新方式（AI）の判断待ち"], draft: { collectedOnly } as unknown as Json }, { review_added: 1 });
+    return { usedAi: false, registered: false, aiFailed: false };
+  }
   const callCost = await logAi(deps, result, q.url, q.reason ?? "initial").catch(() => 0);
   if (result.ok || result.code !== "fetch_failed") acct = { ...trace, ai_calls: (c.ai_calls ?? 0) + 1, cost_jpy: Math.round(((Number(c.cost_jpy) || 0) + callCost) * 10000) / 10000 };
   if (!result.ok) {
@@ -1515,7 +1543,10 @@ export async function runCollection(deps: CollectDeps): Promise<CollectOutcome> 
               const live = old.status === "auto_registered" || old.status === "duplicate" || old.job_state === "review";
               // 一覧の表記ゆれ（お気に入り・応募するなど）では再解析しない。応募締切が変わったときだけ、AIで再解析する
               const newDue = hints.deadlineIso ?? (hints.deadlineDate ? `${hints.deadlineDate}T23:59:00+09:00` : null);
-              const reopen = (live && shouldReanalyzeOnListChange(old.due_at, newDue)) || (old.job_state === "skipped" && !preScreenFromList(hints, cond, now) && !(old.draft as { input?: unknown } | null)?.input);
+              // AIで判断済み（旧方式の下書き・新方式の一次判定/確定・取得済み・利用者の一括整理）の除外は、一覧の表記ゆれでは再解析しない。締切が変わったとき（有意な更新）だけ再解析する（2026-12）
+              const od = old.draft as { input?: unknown; triage?: unknown; autoApply?: unknown; collectedOnly?: unknown; bulkReset?: unknown } | null;
+              const analyzed = !!(od?.input || od?.triage || od?.autoApply || od?.collectedOnly || od?.bulkReset);
+              const reopen = listReopen({ live, skipped: old.job_state === "skipped", analyzed, prescreened: !!preScreenFromList(hints, cond, now), oldDue: old.due_at, newDue });
               const patch: Record<string, unknown> = { list_hash: hash, content_hash: sha(`${e.title}|${e.context}`), last_checked_at: now.toISOString(), last_changed_at: now.toISOString(), change_count: old.change_count + 1, due_at: hints.deadlineIso ?? (hints.deadlineDate ? `${hints.deadlineDate}T23:59:00+09:00` : null) };
               if (reopen && old.job_state !== "pending" && old.job_state !== "processing") {
                 const payload = { queued: { kind: e.kind === "x_post" ? "x_oembed" : "web_page", url: e.url, title: e.title, context: e.context, ...(e.card ? { card: e.card } : {}), ...(e.fields ? { fields: e.fields } : {}), sourceName: s.name, attempts: 0, hints, changed: true, reason: "list_change" as AiReason, listSeenAt: now.toISOString() } };
@@ -1743,6 +1774,9 @@ export async function processQueue(deps: CollectDeps, ctx: QueueCtx): Promise<Qu
   deps.xLinks ??= await loadXLinks(db, householdId).catch(() => new Map<string, XLink>());
   deps.xIdentities ??= await loadXIdentities(db, householdId).catch(() => new Map<string, SavedIdentity>());
   let budgetHit = false;
+  // 2026-12: 新方式が判断の主体なら、旧方式のAI読み取りを呼ばない（取得・原文の保存・新方式への投入だけ）
+  const legacyAi = legacyMayDecide(deps.decisionEngine);
+  const ed: CollectDeps = legacyAi ? deps : { ...deps, extractor: collectOnlyExtractor };
   // Stage 10F（開発環境のシャドー比較のみ。無効・新方式のモデル未設定なら null で、以降の shadow 呼び出しは何もしない）
   const shadow = beginShadow();
   const triaged = await triageQueue(deps, ctx.cond);
@@ -1812,17 +1846,17 @@ export async function processQueue(deps: CollectDeps, ctx: QueueCtx): Promise<Qu
     // AI側の障害（API の失敗・SDK の時間切れ・利用上限）は従来どおり ai_failed / rate_limited として数える
     const timedOut = (): ExtractResult => ({ ok: false, kind: "url", code: "timed_out", message: "時間切れのため解析できませんでした" });
     // 月額予算の予約: 実際の呼び出しの直前に、並列実行を含めて予算内かを確認する。取れなかった候補は解析せず、待機に戻す
-    const snap = await budgetSnapshot(deps);
+    const snap = await budgetSnapshot(ed);
     const denied = new Set<string>();
     const results = await Promise.all(
       toAnalyze.map(async (it): Promise<ExtractResult> => {
-        const rv = await reserveBudget(deps, snap);
+        const rv = await reserveBudget(ed, snap);
         if (!rv.ok) {
           denied.add(it.c.id);
           return { ok: false, kind: "url", code: "ai_failed", message: "予算" };
         }
         try {
-          return await withTimeout(extractFor(deps, it.q).catch((): ExtractResult => ({ ok: false, kind: "url", code: "ai_failed", message: "解析中にエラーが発生しました" })), limit, timedOut);
+          return await withTimeout(extractFor(ed, it.q).catch((): ExtractResult => ({ ok: false, kind: "url", code: "ai_failed", message: "解析中にエラーが発生しました" })), limit, timedOut);
         } finally {
           await rv.release();
         }
@@ -1838,7 +1872,7 @@ export async function processQueue(deps: CollectDeps, ctx: QueueCtx): Promise<Qu
         continue;
       }
       const shadowCap = shadow?.newCapture();
-      const r = await processCandidate(deps, data, ctx.cond, ctx.settings.auto_register, it.c, it.q, results[i], rules, userRules, shadowCap).catch(async (): Promise<Outcome> => {
+      const r = await processCandidate(ed, data, ctx.cond, ctx.settings.auto_register, it.c, it.q, results[i], rules, userRules, shadowCap).catch(async (): Promise<Outcome> => {
         await db.from("collection_candidates").update({ status: "pending", job_state: "retry", last_error: "解析中にエラーが発生しました", next_run_at: new Date(now.getTime() + 15 * 60_000).toISOString(), lease_until: null, locked_by: null }).eq("id", it.c.id);
         return { usedAi: true, registered: false, aiFailed: true };
       });
@@ -1973,9 +2007,10 @@ export async function runWorker(deps: CollectDeps): Promise<WorkerOutcome> {
   if (settings.paused_until && new Date(settings.paused_until).getTime() > Date.now()) return { ok: true, skipped: "paused" };
   if (settings.paused_until) await db.from("collection_settings").update({ paused_until: null, paused_reason: null, consecutive_failures: 0 }).eq("household_id", householdId);
 
-  // 月額予算に達している間は、実行記録を毎回は増やさない(最初の1回だけ記録する)
+  // 月額予算に達している間は、実行記録を毎回は増やさない(最初の1回だけ記録する)。新方式が主体なら旧方式のAI予算は関係しない（取得と原文の保存だけ）
+  deps.decisionEngine ??= (await loadDecisionEngine(db, householdId)).engine;
   const budgetStop = await db.from("collection_runs").select("stop_reason,started_at").eq("household_id", householdId).eq("phase", "worker").order("started_at", { ascending: false }).limit(1).maybeSingle();
-  if (budgetStop.data?.stop_reason?.startsWith("今月のAI予算") && budgetStop.data.started_at >= jstMonthStart(now)) {
+  if (legacyMayDecide(deps.decisionEngine) && budgetStop.data?.stop_reason?.startsWith("今月のAI予算") && budgetStop.data.started_at >= jstMonthStart(now)) {
     const snap = await budgetSnapshot(deps);
     if (snap && snap.costJpy + snap.estimateJpy > snap.budgetJpy) return { ok: true, skipped: "budget" };
   }

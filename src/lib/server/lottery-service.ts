@@ -1382,9 +1382,33 @@ async function setResultCore(db: Db, applicationId: string, result: ResultStatus
 }
 
 /** 購入手続き済み／購入済み。購入済みは DB 関数が原子的・冪等に購入記録を1件だけ作る。 */
-export async function setFulfillment(db: Db, applicationId: string, fulfillment: FulfillmentStatus, actor: string | null, quantities?: Record<string, number>): Promise<ServiceResult> {
+/**
+ * 受取日（2026-12）: 当選の受取を後日に記録したとき、指定した受取日を購入記録の日付にする（収支・BOXコレクションの購入日は購入記録の日付から決まる）。
+ * 抽選から作った購入記録（source_kind=lottery）だけ。日本時間の正午の時刻で保存し、月をまたいでも受取日の月に集計される。システムの作成・更新日時とは別。
+ * BOXコレクションのロットの取得日は明細の同期（box_sync_purchase_item）で決まるため、明細に触れて同期させる。
+ */
+export async function alignLotteryPurchaseDate(db: Db, where: { applicationId?: string; purchaseId?: string }, day: string, actor: string | null): Promise<ServiceResult> {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || Number.isNaN(Date.parse(`${day}T00:00:00Z`))) return fail("受取日の形式が正しくありません");
+  let q = db.from("purchases").select("id,purchased_at,purchased_date,source_kind").eq("source_kind", "lottery");
+  q = where.applicationId ? q.eq("application_id", where.applicationId) : q.eq("id", where.purchaseId ?? "");
+  const { data: pu, error } = await q.maybeSingle();
+  if (error) return fail(mapDbError(error));
+  if (!pu) return ok(undefined);
+  const cur = pu.purchased_at ? new Date(new Date(pu.purchased_at).getTime() + 9 * 3_600_000).toISOString().slice(0, 10) : pu.purchased_date;
+  if (cur === day) return ok(undefined);
+  const { error: e1 } = await db.from("purchases").update({ purchased_at: new Date(`${day}T12:00:00+09:00`).toISOString(), purchased_date: null, updated_by_profile_id: actor }).eq("id", pu.id);
+  if (e1) return fail(mapDbError(e1));
+  const { error: e2 } = await db.from("purchase_items").update({ updated_by_profile_id: actor }).eq("purchase_id", pu.id);
+  return e2 ? fail(mapDbError(e2)) : ok(undefined);
+}
+
+const jstDayOf = (d: Date): string => new Date(d.getTime() + 9 * 3_600_000).toISOString().slice(0, 10);
+
+export async function setFulfillment(db: Db, applicationId: string, fulfillment: FulfillmentStatus, actor: string | null, quantities?: Record<string, number>, receivedOn?: string): Promise<ServiceResult> {
   const f = z.enum(["procedure_done", "purchased"]).safeParse(fulfillment);
   if (!f.success || !uuid.safeParse(applicationId).success) return fail("リクエストが不正です");
+  if (receivedOn !== undefined && (!/^\d{4}-\d{2}-\d{2}$/.test(receivedOn) || Number.isNaN(Date.parse(`${receivedOn}T00:00:00Z`)))) return fail("受取日の形式が正しくありません");
+  if (receivedOn !== undefined && receivedOn > jstDayOf(new Date())) return fail("受取日に未来の日付は指定できません");
   // 実際に購入した数量（2026-12）: 抽選の商品の明細ID → 0〜9999 の整数。上限（抽選の数量）・対象の明細の確認は DB 関数が行う
   const q = quantities === undefined ? null : z.record(z.uuid(), z.number().int().min(0).max(9999)).safeParse(quantities);
   if (q && !q.success) return fail("購入数量が正しくありません");
@@ -1393,7 +1417,13 @@ export async function setFulfillment(db: Db, applicationId: string, fulfillment:
   if (f.data === "purchased") {
     const { error } = await (db as unknown as { rpc: (n: string, a: object) => Promise<{ error: { code?: string; message: string } | null }> }).rpc("mark_purchased", { p_application_id: applicationId, p_actor: actor as string, ...(q?.success ? { p_quantities: q.data } : {}) });
     if (error && error.code === "22023" && String(error.message).includes("invalid quantities")) return fail("購入数量が正しくありません（抽選の数量以下で、1つ以上の商品を購入した数量にしてください）");
-    return error ? fail(mapDbError(error as never)) : ok(undefined);
+    if (error) return fail(mapDbError(error as never));
+    // 受取日を指定した記録（後日の記録）: 購入記録の日付を受取日にする（収支・コレクションの購入日も一致する）
+    if (receivedOn !== undefined) {
+      const al = await alignLotteryPurchaseDate(db, { applicationId }, receivedOn, actor);
+      if (!al.ok) return fail(`受取は記録しましたが、日付を受取日にできませんでした（${al.error}）。購入記録から日付を直してください`);
+    }
+    return ok(undefined);
   }
   const { data, error } = await db
     .from("applications")

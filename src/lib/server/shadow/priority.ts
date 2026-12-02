@@ -87,7 +87,7 @@ export async function prioritizeShadowQueue(db: unknown, now: Date, limit = 120)
     const jobs = (q.data ?? []) as { id: string; household_id: string; candidate_id: string; created_at: string; next_run_at: string; last_error: string | null }[];
     if (!jobs.length) return out;
     const ids = [...new Set(jobs.map((j) => j.candidate_id))];
-    const cands = ((await t("collection_candidates").select("id,status,draft").in("id", ids)).data ?? []) as { id: string; status: string | null; draft: { input?: { applyDeadline?: { date?: string | null } } } | null }[];
+    const cands = ((await t("collection_candidates").select("id,status,draft,due_at").in("id", ids)).data ?? []) as { id: string; status: string | null; due_at?: string | null; draft: { input?: { applyDeadline?: { date?: string | null } }; triage?: { deadline?: string | null } } | null }[];
     const props = ((await t("registration_proposals").select("candidate_id,decision,verified,end_reason,held_reasons,fields").eq("mode", "real").is("superseded_at", null).in("candidate_id", ids)).data ?? []) as PropRow[];
     const byCand = new Map<string, PropRow[]>();
     for (const p of props) byCand.set(p.candidate_id, [...(byCand.get(p.candidate_id) ?? []), p]);
@@ -101,7 +101,9 @@ export async function prioritizeShadowQueue(db: unknown, now: Date, limit = 120)
       out.checked++;
       const rows = byCand.get(j.candidate_id) ?? [];
       const v = newAiView(rows);
-      const d = queueDecision({ status: c.status, deadline: c.draft?.input?.applyDeadline?.date ?? null, evaluatedBefore: rows.length > 0, completedByNewAi: v.completed, newAiDeadline: v.deadline, continuation: j.last_error === "resume", newEngine: newEngine.has(j.household_id) }, now);
+      // 締切: 旧方式の下書き → 新方式の一次判定が原文から読んだ締切 → 一覧の表示の締切（due_at・日本時間の日付）の順。新方式の単独運用では下書きが無いため、一次判定の締切で順番を決める
+      const dueDay = c.due_at ? new Date(new Date(c.due_at).getTime() + 9 * 3_600_000).toISOString().slice(0, 10) : null;
+      const d = queueDecision({ status: c.status, deadline: c.draft?.input?.applyDeadline?.date ?? c.draft?.triage?.deadline ?? dueDay, evaluatedBefore: rows.length > 0, completedByNewAi: v.completed, newAiDeadline: v.deadline, continuation: j.last_error === "resume", newEngine: newEngine.has(j.household_id) }, now);
       if (d.action === "skip") {
         const r = await t("shadow_jobs").update({ status: "skipped", skip_reason: d.reason, updated_at: now.toISOString() }).eq("id", j.id).eq("status", "queued");
         if (!r.error) out.skipped++;

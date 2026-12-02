@@ -164,4 +164,28 @@ describe.skipIf(!dbTestsEnabled)("UI・機能改善（2026-12）", () => {
     expect((await db.from("member_numbers").insert({ household_id: hid, profile_id: profile, chain_id: chainId, member_no: "0012" })).error).toBeNull();
     expect(((await (u2 as AnyDb).from("member_numbers").select("id")).data ?? []).length).toBe(0);
   });
+
+  it("⑦受取日: 後日に記録しても、購入記録（収支）・BOXコレクションの購入日は指定した受取日（月をまたいでも受取日の月）。未来の日付は拒否", async () => {
+    const db = u1 as AnyDb;
+    const jstDay = (iso: string) => new Date(new Date(iso).getTime() + 9 * 3_600_000).toISOString().slice(0, 10);
+    const box = await lottery([{ productId: boxProduct, quantity: 1, unit: "box" }]);
+    const a = await wonApp(box.id);
+    const future = jstDay(new Date(Date.now() + 3 * 86_400_000).toISOString());
+    const bad = await setFulfillment(u1, a, "purchased", profile, undefined, future);
+    expect(bad.ok).toBe(false);
+    expect((await db.from("purchases").select("id").eq("application_id", a)).data).toHaveLength(0); // 何も作らない
+    const r = await setFulfillment(u1, a, "purchased", profile, undefined, "2026-11-28");
+    expect(r.ok, (r as { error?: string }).error).toBe(true);
+    const p = (await db.from("purchases").select("id,purchased_at,purchased_date,created_at").eq("application_id", a).single()).data as { id: string; purchased_at: string; purchased_date: string | null; created_at: string };
+    expect(jstDay(p.purchased_at)).toBe("2026-11-28"); // 収支・購入記録の日付（月は11月）
+    expect(jstDay(p.created_at)).not.toBe("2026-11-28"); // システムの作成日時とは別
+    const pi = (await db.from("purchase_items").select("id").eq("purchase_id", p.id).single()).data as { id: string };
+    const lot = (await db.from("box_lots").select("acquired_on").eq("purchase_item_id", pi.id).maybeSingle()).data as { acquired_on: string } | null;
+    if (lot) expect(lot.acquired_on).toBe("2026-11-28"); // BOXコレクションの購入日
+    // BOXの受取画面で受取日を直すと、購入記録の日付も合わせる
+    const { recordBoxReceipt } = await import("@/lib/server/box-service");
+    expect((await recordBoxReceipt(u1, pi.id, "2026-11-27", [{ state: "shrink", quantity: 1 }], profile)).ok).toBe(true);
+    expect(jstDay(((await db.from("purchases").select("purchased_at").eq("id", p.id).single()).data as { purchased_at: string }).purchased_at)).toBe("2026-11-27");
+    if (lot) expect(((await db.from("box_lots").select("acquired_on").eq("purchase_item_id", pi.id).single()).data as { acquired_on: string }).acquired_on).toBe("2026-11-27");
+  });
 });

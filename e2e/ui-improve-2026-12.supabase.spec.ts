@@ -144,16 +144,26 @@ test("UI・機能改善（2026-12）: 相場・調査履歴・受取の数量・
   await expect(page.getByTestId("receive-qty-dialog")).toBeVisible();
   for (let i = 0; i < 10; i++) await page.getByTestId("receive-qty-minus").click();
   await expect(page.getByTestId("receive-qty-value")).toContainText("10");
+  // 7 受取日（2026-12-02）: 後日の記録は実際の受取日を選ぶ → 購入記録（収支）の日付になる
+  const past = new Date(Date.now() - 3 * 86_400_000 + 9 * 3_600_000).toISOString().slice(0, 10);
+  await page.getByTestId("receive-date").fill(past);
   await shot(page, "receive-qty");
   await page.getByTestId("receive-qty-ok").click();
   await expect.poll(async () => ((await a.from("applications").select("fulfillment_status").eq("id", packApp).single()).data as { fulfillment_status: string }).fulfillment_status).toBe("purchased");
   const pur = (await a.from("purchases").select("id").eq("application_id", packApp).single()).data!.id;
   expect((await a.from("purchase_items").select("quantity,amount_paid").eq("purchase_id", pur)).data).toEqual([{ quantity: 10, amount_paid: 1800 }]);
+  const pat = ((await a.from("purchases").select("purchased_at").eq("id", pur).single()).data as { purchased_at: string }).purchased_at;
+  expect(new Date(new Date(pat).getTime() + 9 * 3_600_000).toISOString().slice(0, 10)).toBe(past);
 
   // 3 辞退: 抽選の詳細から辞退 → 当選タブから外れ、購入記録は作らない
   const boxCard = page.getByTestId("lottery-card").filter({ hasText: "E2E強化BOX" });
   await boxCard.getByRole("button", { name: /の詳細を開く/ }).first().click();
   await expect(page.getByTestId("decline-award")).toBeVisible();
+  // 6 辞退ボタン（2026-12-02）: 他の操作と同じボタンで、左から「受取を記録」（購入を記録）→「辞退」の順
+  const labels = await page.getByTestId("detail-won").first().locator("button").evaluateAll((bs) => bs.map((b) => (b.textContent ?? "").trim()));
+  expect(labels.slice(-2)).toEqual(["受取を記録", "辞退"]);
+  await expect(page.getByTestId("decline-award")).toHaveClass(/bg-muted/);
+  await page.getByTestId("detail-won").first().screenshot({ path: "test-results/ui2612-detail-won-buttons-390.png" });
   await shot(page, "detail-won");
   await page.getByTestId("decline-award").click();
   await shot(page, "decline-confirm");

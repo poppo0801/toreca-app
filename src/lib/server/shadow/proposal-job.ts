@@ -27,6 +27,8 @@ import { generateProposalsForCandidate, type CandidateRow } from "@/lib/server/p
 import { productionPreviewPermission } from "@/lib/server/proposals/prod-gate";
 import { shadowApiKey } from "./allow";
 import { issueProductionShadowTicket } from "@/lib/server/proposals/real-gate";
+import type { TriageAi, TriageEffort } from "@/lib/judgment/xsource/triage";
+import { itemsToEscalate, readStoredTriage, saveEscalation, triageCandidate, type StoredTriage, type TriageOutcome } from "./triage-job";
 
 type Env = Record<string, string | undefined>;
 type Client = Parameters<typeof makeAnthropicResearchAgent>[0];
@@ -109,8 +111,45 @@ export function trialItems(records: readonly { proposalKey: string; decision: st
   return kept.map((r) => ({ k: r.proposalKey.slice(0, 12), d: r.decision, v: r.verified, ih: r.inputHash.slice(0, 12), t: (r.judgeTrail ?? []).slice(0, 3).map((s) => ({ s: s.stage, m: s.model ? s.model.replace(/^claude-/, "").slice(0, 16) : null, r: s.reason ? s.reason.slice(0, 24) : null, d: s.decision, v: s.verified, ...(s.adopted !== undefined ? { a: s.adopted } : {}) })), p: r.pages.slice(0, 4).map((p) => p.host.slice(0, 40)), c: r.costJpy === null ? null : Math.round(r.costJpy * 1000) / 1000, n: r.turns, e: r.endReason.slice(0, 20), o: Object.entries(r.fields).filter(([k, f]) => !k.startsWith("_") && f.basis === "observed" && f.value).map(([k]) => k.slice(0, 24)).slice(0, 24) }));
 }
 
+/**
+ * 一次判定で決めた深さごとの調査の資源（2026-12）。どの深さで調べるかはAIが一次判定で決める（固定の規則で決めない）。
+ * 各段の中でも、調査AIは十分なら早く終える。確定に至らなければ1段深くして調べ直す（itemsToEscalate）。
+ *  - quick: 元投稿でほぼ分かる・既存の再掲の見込み。思考なし・短い調査（取得2回まで）・検索と画像解析なし
+ *  - standard: リンク先・画像を読む必要がある。思考あり（利用者承認の medium）・取得5回まで・検索なし
+ *  - deep: 複雑・矛盾・二次情報。従来の全ての資源（思考・取得8回・検索・画像・上位モデル）
+ */
+export function depthPlan(effort: TriageEffort, base: ResearchLimits): { limits: ResearchLimits; think: boolean; search: boolean; vision: boolean; upper: boolean } {
+  if (effort === "quick") return { limits: { ...base, maxTurns: 2, maxFetches: 2, maxRevisions: 1, maxReads: 6, maxSearches: 0 }, think: false, search: false, vision: false, upper: false };
+  if (effort === "standard") return { limits: { ...base, maxTurns: 5, maxFetches: 5, maxSearches: 0 }, think: true, search: false, vision: true, upper: false };
+  return { limits: base, think: true, search: true, vision: true, upper: true };
+}
+
+/** 本番の多重ゲート（一次判定と調査の共通）。許可されなければ理由を返す（AIは呼ばない） */
+function productionGate(env: Env, householdId: string, settings: ProposalJobSettings, spentTodayJpy: number): { ok: true } | { ok: false; reason: string } {
+  const k = shadowApiKey(env);
+  const decision = productionPreviewPermission({
+    env: { ...env, PROPOSAL_DAILY_BUDGET_JPY: String(settings.daily_budget_jpy), PROPOSAL_ANTHROPIC_API_KEY: k?.key },
+    householdId,
+    settings: { enabled: settings.enabled, kill: false },
+    usage: { todayJpy: spentTodayJpy },
+    otherKeys: k?.source === "dedicated" ? otherKeyValues(env) : [],
+  });
+  return decision.allowed ? { ok: true } : { ok: false, reason: `gate:${decision.reasons[0] ?? "denied"}` };
+}
+
+/**
+ * 一次判定だけを行う（ワーカーの実行の最初に、待ちの候補をまとめて判定する。詳しい調査の前に対象外を除き、締切と深さを決める）。
+ * 本番のゲート・予算（呼び出し側の残額）を通ったときだけAIを呼ぶ。
+ */
+export async function runTriageJob(a: { db: Db; householdId: string; candidate: CandidateRow; evidenceHash: string; settings: ProposalJobSettings; spentTodayJpy: number; remainingJpy: number; ai: TriageAi; env?: Env; now?: () => Date }): Promise<TriageOutcome | { outcome: "gate"; reason: string; costJpy: 0; triage: null }> {
+  const env = a.env ?? process.env;
+  const g = productionGate(env, a.householdId, a.settings, a.spentTodayJpy);
+  if (!g.ok) return { outcome: "gate", reason: g.reason, costJpy: 0, triage: null };
+  return triageCandidate({ db: a.db, householdId: a.householdId, candidate: a.candidate, evidenceHash: a.evidenceHash, ai: a.ai, remainingJpy: Math.min(a.remainingJpy, a.settings.per_case_cap_jpy), env, ...(a.now ? { now: a.now } : {}) });
+}
+
 export type ProposalJobResult =
-  | { ok: true; fatal?: "auth_error" | "rate_limited"; status: "accepted" | "partial" | "error"; proposals: number; inserted: number; costJpy: number; stopped: boolean; diagnostics: Record<string, number>; revisions: { rounds: number; verified: number; held: number }; basisAt: string | null; decisions: Record<string, number>; trace: ProposalTrace; items: TrialItem[]; /** 再開用（AUTONOMY_RESTORATION）: この実行で調べた項目・まだ調べていない項目・項目の総数 */ doneItems?: number[]; pendingItems?: number[]; totalItems?: number; /** F1: 調査途中で中断した項目（未着手とは別） */ interruptedItems?: number[] }
+  | { ok: true; fatal?: "auth_error" | "rate_limited"; status: "accepted" | "partial" | "error"; /** 一次判定で決めた深さ・深くして調べ直す項目 */ effort?: TriageEffort; escalated?: number[]; proposals: number; inserted: number; costJpy: number; stopped: boolean; diagnostics: Record<string, number>; revisions: { rounds: number; verified: number; held: number }; basisAt: string | null; decisions: Record<string, number>; trace: ProposalTrace; items: TrialItem[]; /** 再開用（AUTONOMY_RESTORATION）: この実行で調べた項目・まだ調べていない項目・項目の総数 */ doneItems?: number[]; pendingItems?: number[]; totalItems?: number; /** F1: 調査途中で中断した項目（未着手とは別） */ interruptedItems?: number[] }
   | { ok: false; reason: string; fatal?: "auth_error" | "rate_limited"; /** 失敗でも、すでにかかった費用（円）。記録して予算から差し引く */ costJpy?: number; trace?: ProposalTrace };
 
 /**
@@ -150,17 +189,22 @@ export async function runShadowProposalJob(a: {
   doneItems?: readonly number[];
   /** 同じジョブの以前の実行で使った費用（円）。1候補の上限は再開をまたいで合算する */
   spentOnJobJpy?: number;
+  /** 一次判定（2026-12）。証拠のハッシュと一次判定のAI。保存済みの判定（同じ証拠）が無ければ、調査の前にここで判定する。無ければ従来どおり（deep） */
+  evidenceHash?: string;
+  triageAi?: TriageAi;
 }): Promise<ProposalJobResult> {
   const env = a.env ?? process.env;
   const jobStartMs = Date.now(); // 実際の時刻（基準時刻とは別）
   // ---- 多重の本番ゲート。専用キーは既存のシャドー専用キー（SHADOW_ANTHROPIC_API_KEY）。予算はDBの shadow_settings（日次）に合わせる
-  const k = shadowApiKey(env); // 専用キー、または明示スイッチ（SHADOW_REUSE_EXISTING_KEY=allow）で既存キー。費用の安全はDBの予算が担う
+  // 専用キー、または明示スイッチ（SHADOW_REUSE_EXISTING_KEY=allow）で既存キー。費用の安全はDBの予算が担う。停止は環境変数（PROPOSAL_KILL・SHADOW_WORKER_KILL）と enabled=false の両方で効く。
+  // 専用キーの場合だけ、他機能のキーとの共用を拒否（既存キーの再利用は明示承認済み）
+  const k = shadowApiKey(env);
   const decision = productionPreviewPermission({
     env: { ...env, PROPOSAL_DAILY_BUDGET_JPY: String(a.settings.daily_budget_jpy), PROPOSAL_ANTHROPIC_API_KEY: k?.key },
     householdId: a.householdId,
-    settings: { enabled: a.settings.enabled, kill: false }, // 停止は環境変数（PROPOSAL_KILL・SHADOW_WORKER_KILL）と enabled=false の両方で効く
+    settings: { enabled: a.settings.enabled, kill: false },
     usage: { todayJpy: a.spentTodayJpy },
-    otherKeys: k?.source === "dedicated" ? otherKeyValues(env) : [], // 専用キーの場合だけ、他機能のキーとの共用を拒否。既存キーの再利用は明示承認済み
+    otherKeys: k?.source === "dedicated" ? otherKeyValues(env) : [],
   });
   if (!decision.allowed) return { ok: false, reason: `gate:${decision.reasons[0] ?? "denied"}` };
   const upperModel = a.settings.judge_model && MODEL_PRICES[a.settings.judge_model] ? a.settings.judge_model : null; // 料金が分からないモデルは採用しない（費用を保証できない）
@@ -171,7 +215,19 @@ export async function runShadowProposalJob(a: {
   // また、日次・実行の残額不足を「1候補の上限に達した」と混同して完了扱いにしていた経路を分けた（残額不足は翌日・少し後に再開する）
   const cb = caseBudget({ perCaseCapJpy: a.settings.per_case_cap_jpy, spentOnJobJpy: a.spentOnJobJpy ?? 0, remainingJpy: a.remainingJpy, runLeftJpy: a.runBudget ? a.runBudget.remainingJpy : Infinity });
   if (!cb.ok) return { ok: false, reason: cb.reason };
-  const caseCap = cb.capJpy;
+  let caseCap = cb.capJpy;
+  // ---- 一次判定（2026-12）: 元投稿を読み、対象外なら詳しい調査をせずに除外する。対象なら深さ（quick/standard/deep）と対象外の項目を決める
+  let triage: StoredTriage | null = readStoredTriage(a.candidate.draft, a.evidenceHash);
+  if (!triage && a.triageAi && a.evidenceHash) {
+    const tr = await triageCandidate({ db: a.db, householdId: a.householdId, candidate: a.candidate, evidenceHash: a.evidenceHash, ai: a.triageAi, remainingJpy: caseCap, env, ...(a.now ? { now: a.now } : {}) });
+    if (tr.outcome === "excluded" || tr.outcome === "held" || tr.outcome === "not_pending") return { ok: false, reason: `triage_${tr.outcome}` }; // 費用は一次判定の記録に計上済み
+    if (tr.outcome === "record_failed") return { ok: false, reason: "triage_record_failed" };
+    if (tr.outcome === "budget") return { ok: false, reason: "budget" };
+    triage = tr.triage;
+    caseCap = Math.max(0, caseCap - tr.costJpy);
+  }
+  const effort: TriageEffort = triage?.effort ?? (a.triageAi ? "standard" : "deep");
+  const triagedOut = new Set((triage?.items ?? []).filter((x) => x.scope === "out_of_scope").map((x) => x.no));
   const t = issueProductionShadowTicket(decision, { model: env.SHADOW_PROPOSAL_MODEL?.trim() || "claude-haiku-5-5", totalCapJpy: caseCap, perCaseCapJpy: caseCap });
   if (!t.ok) return { ok: false, reason: `ticket:${t.reason}` };
   if (a.runBudget && a.runBudget.remainingCalls < 8) return { ok: false, reason: "run_call_limit" };
@@ -188,7 +244,9 @@ export async function runShadowProposalJob(a: {
     fetchLog = lf.log;
   } else why.liveFetch = "not_permitted";
   // 検索（評価入口と同じ makeSearchTool）。実取得が許可され、最悪費用が1件上限に収まるときだけ。収まらなければ理由つきで渡さない（無断で上限を超えない）
-  let useSearch = !!a.searchProvider && lfAllowed.ok;
+  const depth = depthPlan(effort, shadowProposalLimits(false));
+  let useSearch = !!a.searchProvider && lfAllowed.ok && depth.search;
+  if (a.searchProvider && !depth.search) why.search = `effort_${effort}`;
   if (a.searchProvider && !lfAllowed.ok) why.search = "live_fetch_not_permitted";
   if (useSearch) {
     const spf = preflightRun({ model: judgeModel ?? t.ticket.model, totalJpy: caseCap, perCaseJpy: caseCap, cases: 1, limits: shadowProposalLimits(true, judgeModel ?? undefined), maxInputTokens: 24_000, maxOutputTokens: OUTPUT_MAX_TOKENS, searchWorstJpy: SHADOW_SEARCH_WORST_JPY });
@@ -198,13 +256,13 @@ export async function runShadowProposalJob(a: {
     }
   }
   if (useSearch && a.searchProvider) tools.search = markShadowTool(makeSearchTool(a.searchProvider));
-  const limits = shadowProposalLimits(useSearch, judgeModel ?? undefined);
+  const limits = depthPlan(effort, shadowProposalLimits(useSearch, judgeModel ?? undefined)).limits;
 
   // ---- 実行前の最悪費用の検査（通らなければ1回も呼ばない）。画像解析を渡すときは、その最悪費用も予約に含める
   const imageWorst = worstCaseVisionCallJpy(t.ticket.model, [{ width: 1200, height: 1600 }]);
   // 画像の解析（利用者承認 2026-11-28: 本番シャドーでの画像の解析を承認）。停止: 環境変数 SHADOW_VISION=off
   const visionOff = env.SHADOW_VISION === "off";
-  const wantVision = (stored?.imageRefs?.length ?? 0) > 0 && !visionOff;
+  const wantVision = (stored?.imageRefs?.length ?? 0) > 0 && !visionOff && depth.vision;
   const pfOf = (withImage: boolean) => preflightRun({ model: judgeModel ?? t.ticket.model, totalJpy: caseCap, perCaseJpy: caseCap, cases: 1, limits, maxInputTokens: 24_000, maxOutputTokens: OUTPUT_MAX_TOKENS, ...(withImage ? { images: { perCaseCount: 1, worstJpyEach: imageWorst } } : {}) });
   let useVision = wantVision;
   let pf = pfOf(useVision);
@@ -214,7 +272,7 @@ export async function runShadowProposalJob(a: {
     pf = pfOf(false);
   }
   if (!pf.ok) return { ok: false, reason: "budget" };
-  if (!wantVision) why.vision = visionOff ? "disabled" : "no_images";
+  if (!wantVision) why.vision = visionOff ? "disabled" : (stored?.imageRefs?.length ?? 0) > 0 ? `effort_${effort}` : "no_images";
 
   // 取得元ページの事前取得・保存（AIの費用なし・現行の収集とは独立）。保存した全文は、調査（generate の fetchPage）が最優先で読む。失敗しても調査は続く
   let prefetch = "not_permitted";
@@ -233,14 +291,14 @@ export async function runShadowProposalJob(a: {
   };
   const basisAt = stored?.fetchedAt ?? null; // 収集時刻（評価の基準時刻）
   // 思考: 調査・既定の判断・上位の調査と判断のすべて（後半だけ削らない）。呼び出しの待ち時間は実行の終わりに合わせる
-  const think = shadowThinkingEnabled(env);
+  const think = shadowThinkingEnabled(env) && depth.think;
   const callDeadline = a.runDeadlineMs !== undefined ? (): number => a.runDeadlineMs! : undefined;
   const ai = (extra: { reason?: (d: AiDiagnostic) => AiDiagnostic } = {}) => ({ onDiagnostic: (d: AiDiagnostic) => onDiagnostic(extra.reason ? extra.reason(d) : d), ...(think ? { thinking: true, effort: SHADOW_THINKING_EFFORT } : { effort: SHADOW_JUDGE_EFFORT }), ...(callDeadline ? { callDeadlineMs: callDeadline } : {}) });
   const agent = makeAnthropicResearchAgent(a.client, { model: t.ticket.model, ...ai() });
   const judge = makeAnthropicRegistrationJudge(a.client, { model: judgeModel ?? t.ticket.model, ...ai() });
   // 上位: 判断だけでなく、自ら検索・取得・原文の読み戻しをする調査AIも持つ（AUTONOMY_RESTORATION）。上げるかは固定の条件でなく、検証の矛盾・重大な不明・AI自身の要求で決まる
   const upperTag = { reason: (d: AiDiagnostic): AiDiagnostic => ({ ...d, reason: `upper:${d.reason}` }) };
-  const escalation = adaptive && upperModel ? { judge: makeAnthropicRegistrationJudge(a.client, { model: upperModel, ...ai(upperTag) }), agent: makeAnthropicResearchAgent(a.client, { model: upperModel, ...ai(upperTag) }), model: upperModel, primaryModel: t.ticket.model, auditRate: SHADOW_AUDIT_RATE } : undefined;
+  const escalation = adaptive && upperModel && depth.upper ? { judge: makeAnthropicRegistrationJudge(a.client, { model: upperModel, ...ai(upperTag) }), agent: makeAnthropicResearchAgent(a.client, { model: upperModel, ...ai(upperTag) }), model: upperModel, primaryModel: t.ticket.model, auditRate: SHADOW_AUDIT_RATE } : undefined;
   const budget = new CallBudget({ maxCalls: 60, maxCostJpy: caseCap }); // 呼び出しの回数は暴走防止の外枠（費用は caseCap が縛る）
   // 同一性（JUDGMENT_IDENTITY_EFFICIENCY §2）: 登録済みの抽選・他の候補の登録案との照合を、登録案の中に保存する（抽選は変えない）。停止: 環境変数 SHADOW_IDENTITY=off
   const identity = env.SHADOW_IDENTITY === "off" ? undefined : { judge: makeAnthropicIdentityJudge(a.client, { model: t.ticket.model, onDiagnostic: (d) => onDiagnostic({ ...d, reason: d.reason }), effort: think ? SHADOW_THINKING_EFFORT : SHADOW_JUDGE_EFFORT, ...(think ? { thinking: true } : {}) }), model: t.ticket.model };
@@ -255,7 +313,7 @@ export async function runShadowProposalJob(a: {
     householdId: a.householdId,
     candidate: a.candidate,
     env,
-    deps: assembleGenerateDeps({ agent, judge, ticket: t.ticket, budget, limits, perItemCapJpy: caseCap, tools, ...(identity ? { identity } : {}), ...(a.runDeadlineMs !== undefined ? { runDeadlineMs: a.runDeadlineMs } : {}), ...(a.doneItems?.length ? { skipItems: new Set(a.doneItems) } : {}), ...(escalation ? { escalation, modelId: `${t.ticket.model}+adaptive:${upperModel}` } : {}), ...(judgeModel && judgeModel !== t.ticket.model ? { modelId: `${t.ticket.model}+judge:${judgeModel}` } : {}), now: clock, learn: true, shouldStop: () => state.fatal !== null }),
+    deps: assembleGenerateDeps({ agent, judge, ticket: t.ticket, budget, limits, perItemCapJpy: caseCap, tools, ...(identity ? { identity } : {}), ...(a.runDeadlineMs !== undefined ? { runDeadlineMs: a.runDeadlineMs } : {}), ...(a.doneItems?.length || triagedOut.size ? { skipItems: new Set([...(a.doneItems ?? []), ...triagedOut]) } : {}), ...(escalation ? { escalation, modelId: `${t.ticket.model}+adaptive:${upperModel}` } : {}), ...(judgeModel && judgeModel !== t.ticket.model ? { modelId: `${t.ticket.model}+judge:${judgeModel}` } : {}), now: clock, learn: true, shouldStop: () => state.fatal !== null }),
   });
   if (a.runBudget) absorbBudget(a.runBudget, budget);
   const spent = Math.round(budget.costJpy * 10_000) / 10_000;
@@ -281,12 +339,25 @@ export async function runShadowProposalJob(a: {
   }
   if (r.storage.images) trace.images = { ...r.storage.images } as unknown as Record<string, number>;
   const failedAll = r.records.length > 0 && r.records.every((x) => x.decision === "none");
-  const pendingItems = r.pendingItems ?? [];
+  let pendingItems = r.pendingItems ?? [];
+  let doneItems = [...(a.doneItems ?? []), ...(r.processedItems ?? [])];
+  // 一次判定の深さで確定に至らなかった項目は、1段深くして次の実行で調べ直す（最大2段。費用は1候補の上限が縛る）
+  let escalated: number[] = [];
+  if (triage && !state.fatal && !failedAll && (triage.escalations ?? 0) < 2) {
+    const esc = itemsToEscalate(effort, r.records);
+    if (esc.length && (await saveEscalation(a.db, a.householdId, a.candidate.id, triage))) {
+      escalated = esc;
+      pendingItems = [...new Set([...pendingItems, ...esc])].sort((x, y) => x - y);
+      doneItems = doneItems.filter((n) => !esc.includes(n));
+    }
+  }
   return {
     ok: true,
-    // partial = 時間・中止で調べていない項目が残る（次の実行で再開する。保留・除外ではない）
+    effort,
+    ...(escalated.length ? { escalated } : {}),
+    // partial = 時間・中止で調べていない項目、または深くして調べ直す項目が残る（次の実行で再開する。保留・除外ではない）
     status: failedAll ? "error" : r.stopped || pendingItems.length ? "partial" : "accepted",
-    doneItems: [...(a.doneItems ?? []), ...(r.processedItems ?? [])],
+    doneItems,
     pendingItems,
     ...(r.totalItems !== undefined ? { totalItems: r.totalItems } : {}),
     ...(r.interruptedItems?.length ? { interruptedItems: r.interruptedItems } : {}),
