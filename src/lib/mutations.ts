@@ -183,16 +183,19 @@ export function setFulfillment(
   fulfillment: FulfillmentStatus,
   at: Date,
   quantities?: Record<string, number>,
+  /** 受取日（YYYY-MM-DD）。指定があれば購入記録の日付にする（日本時間の正午） */
+  receivedOn?: string,
 ): AppData {
   const app = data.applications.find((a) => a.id === applicationId);
   if (!app || app.result !== "won" || app.fulfillment === fulfillment || app.fulfillment === "declined" || fulfillment === "declined") return data;
+  const day = receivedOn && /^\d{4}-\d{2}-\d{2}$/.test(receivedOn) ? new Date(`${receivedOn}T12:00:00+09:00`) : at;
   const hasPurchase = data.purchases.some((p) => p.applicationId === applicationId);
   return {
     ...data,
     applications: data.applications.map((a) => (a.id === applicationId ? { ...a, fulfillment } : a)),
     purchases:
       fulfillment === "purchased" && !hasPurchase
-        ? [...data.purchases, purchaseFromLottery(data, app, at, quantities)]
+        ? [...data.purchases, purchaseFromLottery(data, app, day, quantities)]
         : data.purchases,
     audit: withAudit(data, {
       actorProfileId,

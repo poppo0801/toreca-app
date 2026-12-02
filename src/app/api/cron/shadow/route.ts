@@ -6,7 +6,8 @@ import { shadowApiKey, shadowWorkerPermission } from "@/lib/server/shadow/allow"
 import { fetchXImage } from "@/lib/server/collector/x-client";
 import { verifyImageReadings } from "@/lib/server/shadow/image-verifier";
 import { makeWebSearchProvider } from "@/lib/judgment/xsource/web-search-provider";
-import { runShadowProposalJob } from "@/lib/server/shadow/proposal-job";
+import { runShadowProposalJob, runTriageJob } from "@/lib/server/shadow/proposal-job";
+import { makeAnthropicTriage } from "@/lib/judgment/xsource/triage";
 import { runShadowWorker } from "@/lib/server/shadow/worker";
 
 export const dynamic = "force-dynamic";
@@ -37,11 +38,14 @@ async function handle(req: NextRequest) {
   const imageVerify = (a: Parameters<typeof verifyImageReadings>[1]) => verifyImageReadings({ db, fetchImage: fetchXImage, transcribe: withCallBudgetTranscriber(makeAnthropicTranscriber(client), callBudget) }, a);
   // Phase 3: 本番シャドーの登録案ジョブ。PROPOSAL_PROD_PREVIEW=on のときだけ（既定OFF）。以降の本番ゲート（承認スイッチ・世帯の許可リスト・専用予算・停止）は runShadowProposalJob が毎ジョブ確認する
   const proposalMode = ["on", "1", "yes"].includes(process.env.PROPOSAL_PROD_PREVIEW ?? "");
-  const proposalJob = proposalMode ? (a: Parameters<NonNullable<Parameters<typeof runShadowWorker>[0]["proposalJob"]>>[0]) => runShadowProposalJob({ db, ...a, client: client as never, runBudget: callBudget, searchProvider: makeWebSearchProvider(client as never, "claude-haiku-5-5") }) : undefined;
+  // 2026-12: 一次判定（元投稿だけを読む安価な判断。対象外の除外・調査の深さ・締切）。停止: 環境変数 SHADOW_TRIAGE=off（従来どおり全てを深い調査へ）
+  const triageAi = process.env.SHADOW_TRIAGE === "off" ? undefined : makeAnthropicTriage(client as never);
+  const proposalJob = proposalMode ? (a: Parameters<NonNullable<Parameters<typeof runShadowWorker>[0]["proposalJob"]>>[0]) => runShadowProposalJob({ db, ...a, client: client as never, runBudget: callBudget, searchProvider: makeWebSearchProvider(client as never, "claude-haiku-5-5"), ...(triageAi ? { triageAi } : {}) }) : undefined;
+  const triageJob = proposalMode && triageAi ? (a: Parameters<NonNullable<Parameters<typeof runShadowWorker>[0]["triageJob"]>>[0]) => runTriageJob({ db, ...a, ai: triageAi }) : undefined;
   const work = async () => {
     // NEW_AI_LAUNCH: 新方式の自動の確定（判断の主体が新方式・自動登録 ON のときだけ動く。それ以外は何もしない）
     const { makeAutoApplyHooks } = await import("@/lib/server/proposals/auto-apply-hooks");
-    const result = await runShadowWorker({ db, model, ...(proposalJob ? { proposalJob, autoApply: makeAutoApplyHooks(db) } : {}), imageVerify, listModel: makeAnthropicListModel(client), callBudget, workerId: `cron-${crypto.randomUUID().slice(0, 8)}`, limit: 3, timeBudgetMs: 280_000, ...(proposalJob ? { perJobTimeoutMs: 150_000 } : {}) });
+    const result = await runShadowWorker({ db, model, ...(proposalJob ? { proposalJob, autoApply: makeAutoApplyHooks(db), ...(triageJob ? { triageJob } : {}) } : {}), imageVerify, listModel: makeAnthropicListModel(client), callBudget, workerId: `cron-${crypto.randomUUID().slice(0, 8)}`, limit: 6, timeBudgetMs: 280_000, ...(proposalJob ? { perJobTimeoutMs: 150_000 } : {}) });
     // 保持期限の掃除（期限を過ぎた記録・終了済みジョブ）。失敗しても本処理には影響しない
     await (db as unknown as { rpc: (n: string) => PromiseLike<unknown> }).rpc("shadow_purge").then(
       () => undefined,

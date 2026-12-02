@@ -35,7 +35,8 @@ export interface LotteryRepository {
   /** 応募店舗の変更（店舗選択式の抽選）。null で未設定に戻す */
   setAppliedStore(actorId: string, applicationId: string, store: { id: string | null; name: string; prefecture: string } | null): Promise<Outcome>;
   /** quantities: 受取の記録で、実際に購入した数量（抽選の商品の明細ID → 数量。省略時は抽選の数量。2026-12） */
-  setFulfillment(actorId: string, applicationId: string, fulfillment: FulfillmentStatus, quantities?: Record<string, number>): Promise<Outcome>;
+  /** receivedOn: 受取日（YYYY-MM-DD。後日に記録するとき。購入記録・収支・コレクションの購入日になる） */
+  setFulfillment(actorId: string, applicationId: string, fulfillment: FulfillmentStatus, quantities?: Record<string, number>, receivedOn?: string): Promise<Outcome>;
   /** 当選の辞退（購入記録・収支を作らない。辞退の記録を残す）と、その取り消し（記録は残す） */
   declineAward(actorId: string, applicationId: string): Promise<Outcome>;
   undoDeclineAward(actorId: string, applicationId: string): Promise<Outcome>;

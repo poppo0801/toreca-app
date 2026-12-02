@@ -598,9 +598,9 @@ export function LotteryDetailSheet({ lottery, open, onOpenChange, officialBadge 
                         <span className="ml-1.5 text-muted-foreground">{wonProgress(lottery, w, now).label}</span>
                       </span>
                       <span className="inline-flex shrink-0 items-center gap-1">
-                        {/* 当選の辞退（2026-12）: 詳細からだけ操作できる（一覧のカードには出さない） */}
-                        <DeclineControl app={w} ownerLabel={wo && wo.id !== profile.id ? wo.label : undefined} />
+                        {/* 左から「購入を記録」「受取を記録」「辞退」。辞退は詳細からだけ操作できる（一覧のカードには出さない。2026-12） */}
                         <WonRecordButtons lottery={lottery} app={w} ownerLabel={wo && wo.id !== profile.id ? wo.label : undefined} />
+                        <DeclineControl app={w} ownerLabel={wo && wo.id !== profile.id ? wo.label : undefined} />
                       </span>
                     </div>
                   );

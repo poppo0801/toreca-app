@@ -8,13 +8,17 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { productName, UNIT_LABEL } from "@/lib/finance";
 import { quantityError, type ReceiveTarget } from "@/lib/receive-quantity";
+import { jstToday } from "@/lib/ai/extraction";
 
 /**
  * 受取記録の実際の購入数量（2026-12）。商品ごとに −／＋ で数量を入れる（初期値は購入できる数量）。
  * 例: 20パックまで購入できる当選で、実際は10パックだけ購入 → 10 にして記録する。購入記録・収支は実際の数量で作る。
  */
-export function ReceiveQuantityDialog({ targets, ownerLabel, onClose, onSubmit }: { targets: ReceiveTarget[]; ownerLabel?: string; onClose: () => void; onSubmit: (q: Record<string, number>) => Promise<string | null> }) {
+export function ReceiveQuantityDialog({ targets, ownerLabel, onClose, onSubmit }: { targets: ReceiveTarget[]; ownerLabel?: string; onClose: () => void; onSubmit: (q: Record<string, number>, receivedOn: string) => Promise<string | null> }) {
   const { data } = useApp();
+  // 受取日（2026-12）: 後日に記録するときは実際の受取日を選ぶ。購入記録・収支・コレクションの購入日になる（初期値は今日）
+  const today = jstToday(new Date());
+  const [day, setDay] = useState(today);
   const [q, setQ] = useState<Record<string, number>>(() => Object.fromEntries(targets.map((t) => [t.itemId, t.max])));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -23,9 +27,11 @@ export function ReceiveQuantityDialog({ targets, ownerLabel, onClose, onSubmit }
     if (busy) return;
     const e = quantityError(targets, q);
     if (e) return setError(e);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return setError("受取日を入力してください");
+    if (day > today) return setError("受取日に未来の日付は指定できません");
     setBusy(true);
     setError(null);
-    const r = await onSubmit(q);
+    const r = await onSubmit(q, day);
     setBusy(false);
     if (r) setError(r);
   };
@@ -66,6 +72,10 @@ export function ReceiveQuantityDialog({ targets, ownerLabel, onClose, onSubmit }
             );
           })}
         </ul>
+        <label className="mt-3 flex items-center justify-between gap-2 text-sm">
+          受取日
+          <input type="date" value={day} max={today} onChange={(e) => setDay(e.target.value)} className="h-11 w-[11rem] rounded-md border bg-input px-3 text-base" aria-label="受取日" data-testid="receive-date" />
+        </label>
         {error && (
           <p role="alert" className="mt-2 text-xs text-danger" data-testid="receive-qty-error">
             {error}

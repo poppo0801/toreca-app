@@ -35,7 +35,7 @@ const TONE: Record<string, string> = {
  * 購入記録は応募ごとに1件（受取済みにしたときに DB 関数が1件だけ作る。何度押しても二重計上しない）。期間前に押したときは確認する（履歴の補正は期間外でも可能）。
  */
 /** 受取の記録のあと、BOXの購入があればシュリンク状態の入力を促す（「あとで」で閉じられる。購入履歴の編集からも記録できる） */
-function ReceiptPrompt({ applicationId, lotteryId, onClose }: { applicationId: string; lotteryId: string; onClose: () => void }) {
+function ReceiptPrompt({ applicationId, lotteryId, initialDate, onClose }: { applicationId: string; lotteryId: string; initialDate?: string; onClose: () => void }) {
   const { data, persistent } = useApp();
   const exit = useApplyExit();
   const purchase = data.purchases.find((p) => p.applicationId === applicationId);
@@ -48,7 +48,7 @@ function ReceiptPrompt({ applicationId, lotteryId, onClose }: { applicationId: s
     return () => exit?.pin(lotteryId, false);
   }, [exit, lotteryId, shown]);
   if (!shown) return null; // 保存先がない（デモ）・BOXの購入がないときは出さない
-  return <BoxReceiptDialog items={items} onClose={onClose} />;
+  return <BoxReceiptDialog items={items} {...(initialDate ? { initialDate } : {})} onClose={onClose} />;
 }
 
 export function WonRecordButtons({ lottery, app, ownerLabel }: { lottery: Lottery; app: Application; ownerLabel?: string }) {
@@ -58,6 +58,7 @@ export function WonRecordButtons({ lottery, app, ownerLabel }: { lottery: Lotter
   const [confirm, setConfirm] = useState<"purchase" | "receive" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [receiptFor, setReceiptFor] = useState<string | null>(null);
+  const [receiptDay, setReceiptDay] = useState<string | undefined>(undefined);
   // 実際に購入した数量の入力（2BOX以上・パック単位・複数商品の抽選。2026-12）
   const [qtyOpen, setQtyOpen] = useState(false);
   const targets = receiveTargets(lottery, app);
@@ -67,13 +68,13 @@ export function WonRecordButtons({ lottery, app, ownerLabel }: { lottery: Lotter
 
   // 受取の記録: 当選タブから外れるときは、他のタブと共通の退出アニメーション（右へスライド → 画面外 → 下のカードが上へ詰まる）。
   // 保存に成功したときだけ一覧から外し、失敗したらカードを元に戻す。他のプロフィールの当選が残るカードは外れない（Stage 7E）
-  const exec = (kind: "purchase" | "receive", quantities?: Record<string, number>) =>
+  const exec = (kind: "purchase" | "receive", quantities?: Record<string, number>, receivedOn?: string) =>
     run(async () => {
       setError(null);
       const handle = kind === "receive" ? exit?.begin(lottery.id) : undefined;
       let res: Awaited<ReturnType<typeof actions.setFulfillment>>;
       try {
-        res = quantities ? await actions.setFulfillment(app.id, "purchased", quantities) : await actions.setFulfillment(app.id, kind === "purchase" ? "procedure_done" : "purchased");
+        res = receivedOn ? await actions.setFulfillment(app.id, "purchased", quantities, receivedOn) : quantities ? await actions.setFulfillment(app.id, "purchased", quantities) : await actions.setFulfillment(app.id, kind === "purchase" ? "procedure_done" : "purchased");
       } catch (e) {
         handle?.fail();
         throw e;
@@ -82,7 +83,10 @@ export function WonRecordButtons({ lottery, app, ownerLabel }: { lottery: Lotter
         setError(res.error);
         handle?.fail();
       } else {
-        if (kind === "receive") setReceiptFor(app.id);
+        if (kind === "receive") {
+          setReceiptDay(receivedOn);
+          setReceiptFor(app.id);
+        }
         handle?.ok();
       }
     });
@@ -94,9 +98,9 @@ export function WonRecordButtons({ lottery, app, ownerLabel }: { lottery: Lotter
       targets={targets}
       ownerLabel={ownerLabel}
       onClose={() => setQtyOpen(false)}
-      onSubmit={async (q) => {
+      onSubmit={async (q, day) => {
         setQtyOpen(false);
-        await exec("receive", q);
+        await exec("receive", q, day);
         return null;
       }}
     />
@@ -168,7 +172,7 @@ export function WonRecordButtons({ lottery, app, ownerLabel }: { lottery: Lotter
         )}
         {confirmDialog}
         {qtyDialog}
-        {receiptFor && <ReceiptPrompt applicationId={receiptFor} lotteryId={lottery.id} onClose={() => setReceiptFor(null)} />}
+        {receiptFor && <ReceiptPrompt applicationId={receiptFor} lotteryId={lottery.id} initialDate={receiptDay} onClose={() => setReceiptFor(null)} />}
       </>
     );
   }
@@ -188,7 +192,7 @@ export function WonRecordButtons({ lottery, app, ownerLabel }: { lottery: Lotter
       )}
       {confirmDialog}
       {qtyDialog}
-      {receiptFor && <ReceiptPrompt applicationId={receiptFor} lotteryId={lottery.id} onClose={() => setReceiptFor(null)} />}
+      {receiptFor && <ReceiptPrompt applicationId={receiptFor} lotteryId={lottery.id} initialDate={receiptDay} onClose={() => setReceiptFor(null)} />}
     </>
   );
 }
@@ -249,7 +253,7 @@ export function DeclineControl({ app, ownerLabel }: { app: Application; ownerLab
   const who = ownerLabel ? `${ownerLabel}の当選を` : "この当選を";
   return (
     <>
-      <Button size="sm" variant="ghost" className="min-h-9 px-2 text-xs text-muted-foreground" onClick={() => setOpen(declined ? "undo" : "decline")} data-testid={declined ? "undo-decline" : "decline-award"}>
+      <Button size="sm" variant="ghost" className="border bg-muted font-medium text-muted-foreground shadow-sm hover:bg-muted/70" onClick={() => setOpen(declined ? "undo" : "decline")} data-testid={declined ? "undo-decline" : "decline-award"}>
         {declined ? "辞退を取り消す" : "辞退"}
       </Button>
       {open === "decline" && (

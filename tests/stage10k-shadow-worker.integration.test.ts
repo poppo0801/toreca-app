@@ -24,7 +24,13 @@ type Loose = { rpc: (n: string, a?: Record<string, unknown>) => PromiseLike<{ da
 const L = (db: unknown): Loose => db as Loose;
 const ENV_ON = { SHADOW_WORKER: "on", SHADOW_ENQUEUE: "on" };
 const NOW = new Date();
-const TEXT = "ポケモンカード 拡張パック 抽選販売 サンプル電機 三宮店 11/30(月) 23:59まで 兵庫県 応募する";
+// 締切は実行日から10日後（日付を固定すると、その日を過ぎたときに一覧の表示の事前の除外に当たり、AIを呼ぶ前に除外される＝試験の前提が崩れる。2026-12-02 に 11/30 固定で失敗していた）
+const DUE = ((): string => {
+  const j = new Date(Date.now() + 10 * 86_400_000 + 9 * 3_600_000);
+  return `${j.getUTCMonth() + 1}/${j.getUTCDate()}(${"日月火水木金土"[j.getUTCDay()]})`;
+})();
+const DUE_MD = DUE.replace(/\(.\)$/, "");
+const TEXT = `ポケモンカード 拡張パック 抽選販売 サンプル電機 三宮店 ${DUE} 23:59まで 兵庫県 応募する`;
 const robots: SafeFetchResult = { ok: false, code: "robots", message: "このサイトはロボットによるページ取得を許可していません。" };
 
 const answer = (i: JudgmentInput): unknown => ({
@@ -165,7 +171,7 @@ describe.skipIf(!dbTestsEnabled)("Stage 10K: シャドーのキュー・ワー�
     expect(Number(rows[0].cost_jpy)).toBeCloseTo(0.2, 3);
     // 記録の本体（record・列）は非機微。内部の候補IDは結合用の列にだけあり、記録の本体には入らない
     const blob = JSON.stringify({ ...rows[0], candidate_id: null });
-    for (const bad of ["サンプル電機", "三宮店", "example.invalid", c.id, "evidence.invalid", "11/30"]) expect(blob, bad).not.toContain(bad);
+    for (const bad of ["サンプル電機", "三宮店", "example.invalid", c.id, "evidence.invalid", DUE_MD]) expect(blob, bad).not.toContain(bad);
     expect((await jobsOf(c.id))[0]).toMatchObject({ status: "done", locked_by: null });
     expect(((await L(u1).rpc("shadow_stats", { p_household: hidA, p_hours: 24 })).data as { judgments: number; by_status: Record<string, number> }).by_status).toEqual({ accepted: 1 });
     await clean();

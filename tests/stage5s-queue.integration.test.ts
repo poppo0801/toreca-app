@@ -11,6 +11,12 @@ import type { SafeFetchResult } from "@/lib/server/safe-fetch";
 import { adminClient, cleanupTestUsers, dbTestsEnabled, signInTestUser } from "./helpers/db";
 
 const NOW = new Date();
+// 締切は実行日から10日後（日付を固定すると、その日を過ぎたときに一覧の表示の事前の除外に当たり、AIを呼ぶ前に除外される＝試験の前提が崩れる。2026-12-02 に 11/30 固定で失敗していた）
+const DUE = ((): string => {
+  const j = new Date(Date.now() + 10 * 86_400_000 + 9 * 3_600_000);
+  return `${j.getUTCMonth() + 1}/${j.getUTCDate()}(${"日月火水木金土"[j.getUTCDay()]})`;
+})();
+
 const robots: SafeFetchResult = { ok: false, code: "robots", message: "このサイトはロボットによるページ取得を許可していません。告知の文章をコピーするか、画像で読み取ってください" };
 const timeout: SafeFetchResult = { ok: false, code: "timeout", message: "ページの取得がタイムアウトしました" };
 
@@ -54,7 +60,7 @@ describe.skipIf(!dbTestsEnabled)("Stage 5S: 取得失敗の分類と代替解析
 
   it("ロボット制限のページは回避せず、まとめサイトの一覧の表示から読み取る（AI1回・失敗にしない）", async () => {
     fetchResult = robots;
-    await add("blocked-rich", "ポケモンカード 拡張パック 抽選販売 サンプル電機 三宮店 11/30(月) 23:59まで 兵庫県 応募する");
+    await add("blocked-rich", `ポケモンカード 拡張パック 抽選販売 サンプル電機 三宮店 ${DUE} 23:59まで 兵庫県 応募する`);
     aiCalls = 0;
     await run();
     const c = await get("blocked-rich");
