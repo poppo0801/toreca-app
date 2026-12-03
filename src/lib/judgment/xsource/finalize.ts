@@ -131,6 +131,8 @@ const FINALIZE_SCHEMA = {
   required: ["action", "reason", "missing", "quote", "targetId", "groupWith", "chain", "channel", "storeMode", "stores", "products", "multiMode", "changes"],
 } as const;
 
+/** 道具の呼び出しの記号（閉じタグなど）が文章に混ざって出力されることがある。画面に出す文章からは、そこから後ろを落とす（形だけ。値の意味は変えない） */
+export const stripMarkup = (s: string): string => s.split(/<[/]?(?:reason|missing|quote|parameter|antml|invoke|function)/i)[0].trim();
 const clip = (s: unknown, k: number): string => (typeof s === "string" ? s.trim().slice(0, k) : "");
 const n = (s: string): string => normName((s ?? "").normalize("NFKC")).replace(/[「」『』【】（）()・\s\-−ー_]/g, "");
 
@@ -172,8 +174,8 @@ export function parsePlan(raw: unknown): FinalPlan | null {
   const list = (v: unknown, k: number): Record<string, unknown>[] => (Array.isArray(v) ? (v.slice(0, k) as Record<string, unknown>[]).filter((x) => x && typeof x === "object") : []);
   return {
     action: r.action as FinalAction,
-    reason: clip(r.reason, 300),
-    missing: clip(r.missing, 160),
+    reason: clip(stripMarkup(String(r.reason ?? "")), 300),
+    missing: clip(stripMarkup(String(r.missing ?? "")), 160),
     quote: clip(r.quote, 400),
     targetId: id(r.targetId),
     groupWith: id(r.groupWith),
