@@ -11,7 +11,9 @@ import { LotteryFormDialog } from "@/components/lottery-form";
 import { discardCandidateResumeFor } from "@/lib/lottery-resume";
 import { PageHeading } from "@/components/page-heading";
 import { ProductThumb } from "@/components/product-image";
+import { OpportunityRegister } from "@/components/opportunity-register";
 import { ProposalPreview, ProposalSummaryLine } from "@/components/proposal-preview";
+import type { OpportunityView } from "@/lib/server/proposals/candidate-view";
 import type { ProposalView } from "@/lib/server/proposals/store";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetBody, SheetClose, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
@@ -21,6 +23,7 @@ import { missingBadges } from "@/lib/collector/missing-badges";
 import { CANDIDATE_STATE_LABEL, CANDIDATE_STATES, candidateStates, NEW_HOURS, type CandidateState } from "@/lib/collector/candidate-state";
 import { filterRows, rankCounts, SORT_LABEL, sortRows, type SortKey } from "@/lib/collector/review-list";
 import { EXCLUDE_REASON_LABEL } from "@/lib/collector/user-rules";
+import type { LotteryInput } from "@/lib/lottery-input";
 import type { LotteryDraft } from "@/lib/lottery-match";
 import { cn } from "@/lib/utils";
 
@@ -33,6 +36,20 @@ function fmtFlex(f: Flex): string {
   const d = `${Number(f.date.slice(5, 7))}/${Number(f.date.slice(8, 10))}`;
   return f.time && f.precision === "date_time" ? `${d} ${f.time}` : d;
 }
+
+/** 応募期間と当選発表の1行 */
+function periodLine(i: { applyStart?: Flex; applyDeadline?: Flex; resultDate?: Flex } | LotteryInput | null): string {
+  const d = i as { applyStart?: Flex; applyDeadline?: Flex; resultDate?: Flex } | null;
+  return `応募 ${fmtFlex(d?.applyStart)}〜${fmtFlex(d?.applyDeadline)} ・ 発表 ${fmtFlex(d?.resultDate)}`;
+}
+function hostOf(u: string | null): string {
+  try {
+    return u ? new URL(u).host.replace(/^www\./, "") : "";
+  } catch {
+    return "";
+  }
+}
+const fetchedText = (iso: string): string => `${new Date(iso).toLocaleString("ja-JP", { timeZone: "Asia/Tokyo", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })} 取得`;
 
 async function post(body: Record<string, unknown>): Promise<{ ok: boolean; error?: string; [k: string]: unknown }> {
   try {
@@ -97,7 +114,7 @@ function CandidatesInner({ candidates, proposals, proposalPreview, proposalShado
   const [detail, setDetail] = useState<CandidateView | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
 
-  const rows = useMemo(() => candidates.filter((c) => !hidden.has(c.id) && c.kind !== "update"), [candidates, hidden]);
+  const rows = useMemo(() => candidates.filter((c) => !hidden.has(c.id) && (c.kind !== "update" || (c.opportunities ?? []).some((o) => o.state === "open"))), [candidates, hidden]);
   const dueMs = (c: CandidateView) => {
     const dl = c.draft?.input?.applyDeadline;
     if (dl && dl.precision !== "unknown" && dl.date) return new Date(`${dl.date}T${dl.time || "23:59"}:00+09:00`).getTime();
@@ -229,10 +246,10 @@ function CandidatesInner({ candidates, proposals, proposalPreview, proposalShado
         </p>
       )}
 
-      {proposalPreview && proposals && Object.keys(proposals).length > 0 && (
+      {proposalPreview && proposals && Object.keys(proposals).length > 0 && (evalScope || filterOpen) && (
         <div className="flex items-center gap-2">
           <div className="min-w-0 flex-1">
-            <ProposalSummaryLine proposals={proposals} />
+            {evalScope && <ProposalSummaryLine proposals={proposals} />}
           </div>
           <select
             value={aiFilter}
@@ -257,9 +274,15 @@ function CandidatesInner({ candidates, proposals, proposalPreview, proposalShado
         {visible.map((c) => {
           const f = candidateFacts(c);
           const d = c.draft?.input as { applyStart?: Flex; applyDeadline?: Flex; resultDate?: Flex } | undefined;
-          const badges = missingBadges(c);
-          const product = data.products.find((p) => f.productIds.includes(p.id));
-          const title = [f.chainName, f.storeName].filter(Boolean).join(" ") || c.title;
+          const ops = (c.opportunities ?? []).filter((o) => o.state !== "excluded");
+          const first = ops.find((o) => o.state === "open") ?? ops[0];
+          // まだ判定していない候補は、投稿の本文を題名にしない
+          const waiting = !ops.length && !d;
+          const badges = waiting ? [] : missingBadges({ ...c, reasons: ops.length ? [] : c.reasons });
+          const product = data.products.find((p) => (first?.productIds ?? f.productIds).includes(p.id));
+          const title = (first ? [first.chain, first.store] : [f.chainName, f.storeName]).filter(Boolean).join(" ") || (waiting ? "AI判定待ち" : "店舗は未確認");
+          const open = ops.filter((o) => o.state === "open");
+          const reason = open.map((o) => o.reason).find(Boolean) ?? (ops.length ? null : !waiting ? c.reasons[0] ?? null : null);
           return (
             <li key={c.id} className="rounded-xl border bg-card shadow-card" data-testid="candidate-card">
               <button type="button" onClick={() => setDetail(c)} className="flex w-full items-start gap-2.5 px-2.5 pt-2 text-left" aria-label={`${title}の詳細`} data-testid="candidate-open">
@@ -281,13 +304,34 @@ function CandidatesInner({ candidates, proposals, proposalPreview, proposalShado
                       </span>
                     )}
                   </span>
-                  <span className="block truncate">{f.productNames.join("・") || "商品名は未確認"}</span>
+                  {waiting ? (
+                    <span className="block truncate text-muted-foreground">新着の告知を読み取っています</span>
+                  ) : ops.length > 1 ? (
+                    ops.slice(0, 4).map((o) => (
+                      <span key={o.key} className="mt-0.5 block min-w-0" data-testid="candidate-opportunity">
+                        <span className="block truncate">
+                          {o.state === "registered" && <span className="mr-1 text-success">登録済</span>}
+                          {[o.chain, o.store].filter(Boolean).join(" ") !== title && <span className="mr-1 font-medium">{[o.chain, o.store].filter(Boolean).join(" ")}</span>}
+                          {o.products.join("・") || "商品名は未確認"}
+                        </span>
+                        <span className="block truncate text-muted-foreground">{periodLine(o.input)}</span>
+                      </span>
+                    ))
+                  ) : (
+                    <>
+                      <span className="block truncate">{(first?.products ?? f.productNames).join("・") || "商品名は未確認"}</span>
+                      <span className="block truncate text-muted-foreground">{periodLine(d ?? null)}</span>
+                    </>
+                  )}
+                  {ops.length > 4 && <span className="block text-muted-foreground">ほか{ops.length - 4}件</span>}
                   <span className="block truncate text-muted-foreground">
-                    応募 {fmtFlex(d?.applyStart)}〜{fmtFlex(d?.applyDeadline)} ・ 発表 {fmtFlex(d?.resultDate)}
+                    {[c.assess?.sourceLabel || hostOf(c.source_url) || "情報源未確認", waiting ? fetchedText(c.fetched_at) : ""].filter(Boolean).join("・")}
                   </span>
-                  <span className="block truncate text-muted-foreground">
-                    {c.assess?.sourceLabel || "情報源未確認"}
-                  </span>
+                  {reason && (
+                    <span className="block truncate text-warn" data-testid="candidate-reason">
+                      保留：{reason}
+                    </span>
+                  )}
                 </span>
               </button>
               <div className="flex items-end gap-1.5 px-2.5 pb-2 pt-1">
@@ -303,9 +347,15 @@ function CandidatesInner({ candidates, proposals, proposalPreview, proposalShado
                   <Button size="sm" variant="outline" onClick={() => setExcluding(c)} data-testid="candidate-exclude">
                     除外
                   </Button>
-                  <Button size="sm" disabled={!c.draft?.input} onClick={() => setEditing(c)} data-testid="candidate-register">
-                    確認・登録
-                  </Button>
+                  {proposalConfirm && ops.length > 0 ? (
+                    <Button size="sm" onClick={() => setDetail(c)} data-testid="candidate-review">
+                      確認・登録
+                    </Button>
+                  ) : (
+                    <Button size="sm" disabled={!c.draft?.input} onClick={() => setEditing(c)} data-testid="candidate-register">
+                      確認・登録
+                    </Button>
+                  )}
                 </div>
               </div>
             </li>
@@ -342,27 +392,32 @@ function CandidatesInner({ candidates, proposals, proposalPreview, proposalShado
   );
 }
 
-/** 候補の詳細（確認・登録・除外の判断に使う項目と根拠） */
+/** 候補の詳細。抽選の内容・応募条件・応募先・保留の理由だけを出す。AIの判断の過程は折りたたむ */
 function DetailSheet({ c, proposals, shadow, confirmable, onClose, onRegister, onExclude }: { c: CandidateView; proposals?: ProposalView[]; shadow?: boolean; confirmable?: boolean; onClose: () => void; onRegister: () => void; onExclude: () => void }) {
+  const { data } = useApp();
   const f = candidateFacts(c);
+  const ops = c.opportunities ?? [];
+  const live = ops.filter((o) => o.state !== "excluded");
+  const out = ops.filter((o) => o.state === "excluded");
+  const first = live[0];
   const uniqueReasons = [...new Set(c.reasons)];
+  const title = (first ? [first.chain, first.store] : [f.chainName, f.storeName]).filter(Boolean).join(" ") || (c.draft?.input ? "店舗は未確認" : "AI判定待ち");
   return (
     <Sheet open onOpenChange={(o) => !o && onClose()}>
       <SheetContent aria-describedby="candidate-detail-desc" data-testid="candidate-detail">
-        <div className="flex items-start gap-2 px-4 pb-2 pt-1">
+        <div className="flex items-start gap-2.5 px-4 pb-2 pt-1">
+          <ProductThumb product={data.products.find((p) => (first?.productIds ?? f.productIds).includes(p.id))} heightClass="h-12" />
           <div className="min-w-0 flex-1">
-            <SheetTitle className="text-sm">{[f.chainName, f.storeName].filter(Boolean).join(" ") || c.title}</SheetTitle>
-            <SheetDescription id="candidate-detail-desc">{f.productNames.join("・") || "商品名は未確認"}</SheetDescription>
+            <SheetTitle className="text-sm">{title}</SheetTitle>
+            <SheetDescription id="candidate-detail-desc">{live.length > 1 ? `${live.length}件の抽選` : (first?.products ?? f.productNames).join("・") || (c.draft?.input || first ? "商品名は未確認" : "新着の告知を読み取っています")}</SheetDescription>
           </div>
           <SheetClose className="min-h-10 rounded-md px-2 text-sm text-muted-foreground hover:bg-muted">閉じる</SheetClose>
         </div>
         <SheetBody className="space-y-3 border-t pt-3 text-xs">
-          {c.assess && (
-            <p className={cn("font-medium", c.assess.missing ? "text-warn" : "text-muted-foreground")}>
-              {c.assess.missing ? `不足：${c.assess.missing}` : "情報は揃っています"} ／ {c.assess.priority.label} ／ {c.assess.stageLabel}
-            </p>
-          )}
-          {c.assess && c.assess.fields.length > 0 && (
+          {live.map((o) => (
+            <OpportunityBlock key={o.key} o={o} heading={live.length > 1} confirmable={confirmable} candidateId={c.id} />
+          ))}
+          {!live.length && c.assess && c.assess.fields.length > 0 && (
             <ul className="space-y-0.5" data-testid="candidate-fields">
               {c.assess.fields.map((x) => (
                 <li key={x.key} className={x.state === "conflict" ? "text-warn" : undefined}>
@@ -376,30 +431,87 @@ function DetailSheet({ c, proposals, shadow, confirmable, onClose, onRegister, o
               ))}
             </ul>
           )}
-          {uniqueReasons.length > 0 && (
+          {!live.length && uniqueReasons.length > 0 && (
             <ul className="list-disc space-y-0.5 pl-4 text-muted-foreground">
               {uniqueReasons.map((r, i) => (
                 <li key={i}>{r}</li>
               ))}
             </ul>
           )}
+          {out.length > 0 && <p className="text-muted-foreground">対象外：{out.map((o) => [[o.chain, o.store].filter(Boolean).join(" "), o.reason].filter(Boolean).join("（") + (o.reason ? "）" : "")).slice(0, 5).join("、")}</p>}
           {(c.draft?.provisional?.length ?? 0) > 0 && <p className="text-info">登録すると、未登録の{c.draft!.provisional!.join("・")}を仮登録します（マスター管理で確認・編集できます）</p>}
-          {c.source_url && (
-            <a href={c.source_url} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-8 items-center text-info underline" data-testid="candidate-source">
-              元の情報を開く
-            </a>
-          )}
-          {proposals !== undefined && <ProposalPreview proposals={proposals} shadow={shadow} candidateId={c.id} confirmable={confirmable} />}
-          <div className="flex justify-end gap-1.5">
-            <Button size="sm" variant="outline" onClick={onExclude}>
-              除外
-            </Button>
-            <Button size="sm" disabled={!c.draft?.input} onClick={onRegister}>
-              確認・登録
-            </Button>
+          <div className="flex items-center justify-between gap-2">
+            {c.source_url ? (
+              <a href={c.source_url} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-8 items-center text-info underline" data-testid="candidate-source">
+                元の情報を開く
+              </a>
+            ) : (
+              <span />
+            )}
+            <div className="flex gap-1.5">
+              <Button size="sm" variant="outline" onClick={onExclude}>
+                除外
+              </Button>
+              {!(confirmable && live.length > 0) && (
+                <Button size="sm" disabled={!c.draft?.input} onClick={onRegister}>
+                  確認・登録
+                </Button>
+              )}
+            </div>
           </div>
+          {proposals !== undefined && <ProposalPreview proposals={proposals} shadow={shadow} candidateId={c.id} />}
         </SheetBody>
       </SheetContent>
     </Sheet>
+  );
+}
+
+/** 1つの応募機会（抽選の詳細と同じ順の「項目: 値」） */
+function OpportunityBlock({ o, heading, confirmable, candidateId }: { o: OpportunityView; heading: boolean; confirmable?: boolean; candidateId: string }) {
+  return (
+    <section className={cn("space-y-2", heading && "rounded-lg border p-2.5")} data-testid="opportunity">
+      {heading && (
+        <div>
+          <p className="font-bold">{[o.chain, o.store].filter(Boolean).join(" ") || "店舗は未確認"}</p>
+          <p>{o.products.join("・") || "商品名は未確認"}</p>
+        </div>
+      )}
+      <dl className="grid grid-cols-[4.5rem_1fr] gap-x-2 gap-y-1" data-testid="opportunity-rows">
+        {o.rows.map((r) => (
+          <div key={r.label} className="contents">
+            <dt className="text-muted-foreground">{r.label}</dt>
+            <dd className="min-w-0 whitespace-pre-wrap break-words">
+              {r.href ? (
+                <a href={r.href} target="_blank" rel="noopener noreferrer" className="text-info underline">
+                  {r.value}
+                </a>
+              ) : (
+                r.value
+              )}
+            </dd>
+          </div>
+        ))}
+      </dl>
+      {o.state === "registered" ? (
+        <p className="text-success">
+          {o.reason}
+          {o.lotteryId && (
+            <Link className="ml-2 underline" href={`/lotteries?focus=${o.lotteryId}`}>
+              抽選を見る
+            </Link>
+          )}
+        </p>
+      ) : (
+        <>
+          {o.reason && (
+            <p className="rounded-md bg-warn/10 px-2 py-1 text-warn" data-testid="opportunity-reason">
+              保留：{o.reason}
+            </p>
+          )}
+          {o.state === "working" && <p className="text-muted-foreground">AIが調べています</p>}
+          {confirmable && <OpportunityRegister proposalId={o.proposalId} version={o.version} candidateId={candidateId} />}
+        </>
+      )}
+    </section>
   );
 }

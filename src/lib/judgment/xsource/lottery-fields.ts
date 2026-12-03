@@ -21,8 +21,12 @@ export interface LotteryFieldDef {
 
 export const LOTTERY_FIELDS: readonly LotteryFieldDef[] = [
   { key: "store", label: "店舗", kind: "text", critical: true, column: "chain/store（複数・選択式は selectable_stores）" },
+  { key: "chain", label: "系列", kind: "text", column: "chain（店舗名と分けた系列・ショップ名）" },
+  { key: "sales_channel", label: "販売経路", kind: "enum", values: ["online", "store", "both"], column: "store_mode・receive_method" },
+  { key: "target_stores", label: "対象店舗", kind: "text", column: "selectable_stores（応募・受取できる店舗の一覧。全店舗なら「全店」）" },
   { key: "store_location", label: "所在地", kind: "text", column: "stores.prefecture" },
   { key: "product", label: "商品", kind: "text", critical: true, column: "lottery_items.product" },
+  { key: "quantity", label: "当選1口で買える数", kind: "text", column: "lottery_items.quantity/unit" },
   { key: "price", label: "価格", kind: "number", column: "memo" },
   { key: "apply_start", label: "応募開始", kind: "date", column: "apply_start_*" },
   { key: "deadline", label: "応募締切", kind: "date", critical: true, column: "apply_deadline_*" },

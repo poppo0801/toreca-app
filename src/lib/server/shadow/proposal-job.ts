@@ -114,18 +114,18 @@ export function trialItems(records: readonly { proposalKey: string; decision: st
 /**
  * 一次判定で決めた深さごとの調査の資源（2026-12）。どの深さで調べるかはAIが一次判定で決める（固定の規則で決めない）。
  * 各段の中でも、調査AIは十分なら早く終える。確定に至らなければ1段深くして調べ直す（itemsToEscalate）。
- *  - quick: 元投稿でほぼ分かる・既存の再掲の見込み。思考なし・短い調査（取得2回まで）・検索と画像解析なし
- *  - standard: リンク先・画像を読む必要がある。思考あり（利用者承認の medium）・取得5回まで・検索なし
+ *  - quick: 元投稿でほぼ分かる・既存の再掲の見込み。思考なし・短い調査（取得3回まで）・検索と画像解析なし（足りなければ standard へ上げる）
+ *  - standard: リンク先・画像を読む必要がある。思考あり（利用者承認の medium）・取得6回まで・検索も使える（使うかはAIが決める。予算に収まるときだけ）・画像2枚まで
  *  - deep: 複雑・矛盾・二次情報。従来の全ての資源（思考・取得8回・検索・画像・上位モデル）
  */
 export function depthPlan(effort: TriageEffort, base: ResearchLimits): { limits: ResearchLimits; think: boolean; search: boolean; vision: boolean; upper: boolean } {
-  if (effort === "quick") return { limits: { ...base, maxTurns: 2, maxFetches: 2, maxRevisions: 1, maxReads: 6, maxSearches: 0 }, think: false, search: false, vision: false, upper: false };
-  if (effort === "standard") return { limits: { ...base, maxTurns: 5, maxFetches: 5, maxSearches: 0 }, think: true, search: false, vision: true, upper: false };
+  if (effort === "quick") return { limits: { ...base, maxTurns: 3, maxFetches: 3, maxRevisions: 1, maxReads: 6, maxSearches: 0 }, think: false, search: false, vision: false, upper: false };
+  if (effort === "standard") return { limits: { ...base, maxTurns: 6, maxFetches: 6 }, think: true, search: true, vision: true, upper: false };
   return { limits: base, think: true, search: true, vision: true, upper: true };
 }
 
 /** 本番の多重ゲート（一次判定と調査の共通）。許可されなければ理由を返す（AIは呼ばない） */
-function productionGate(env: Env, householdId: string, settings: ProposalJobSettings, spentTodayJpy: number): { ok: true } | { ok: false; reason: string } {
+export function productionGate(env: Env, householdId: string, settings: ProposalJobSettings, spentTodayJpy: number): { ok: true } | { ok: false; reason: string } {
   const k = shadowApiKey(env);
   const decision = productionPreviewPermission({
     env: { ...env, PROPOSAL_DAILY_BUDGET_JPY: String(settings.daily_budget_jpy), PROPOSAL_ANTHROPIC_API_KEY: k?.key },
@@ -263,9 +263,15 @@ export async function runShadowProposalJob(a: {
   // 画像の解析（利用者承認 2026-11-28: 本番シャドーでの画像の解析を承認）。停止: 環境変数 SHADOW_VISION=off
   const visionOff = env.SHADOW_VISION === "off";
   const wantVision = (stored?.imageRefs?.length ?? 0) > 0 && !visionOff && depth.vision;
-  const pfOf = (withImage: boolean) => preflightRun({ model: judgeModel ?? t.ticket.model, totalJpy: caseCap, perCaseJpy: caseCap, cases: 1, limits, maxInputTokens: 24_000, maxOutputTokens: OUTPUT_MAX_TOKENS, ...(withImage ? { images: { perCaseCount: 1, worstJpyEach: imageWorst } } : {}) });
+  // 画像の枚数: 深さに応じて増やす（1枚に限っていたため、2枚目に書かれた商品名を読めない候補があった）。予算に収まらなければ1枚に減らす
+  let nImages = Math.max(1, Math.min(stored?.imageRefs?.length ?? 0, effort === "deep" ? 4 : 2));
+  const pfOf = (withImage: boolean) => preflightRun({ model: judgeModel ?? t.ticket.model, totalJpy: caseCap, perCaseJpy: caseCap, cases: 1, limits, maxInputTokens: 24_000, maxOutputTokens: OUTPUT_MAX_TOKENS, ...(withImage ? { images: { perCaseCount: nImages, worstJpyEach: imageWorst } } : {}) });
   let useVision = wantVision;
   let pf = pfOf(useVision);
+  if (useVision && nImages > 1 && (!pf.ok || pf.warnings.some((w) => w.startsWith("per_case_cannot_afford_image")))) {
+    nImages = 1;
+    pf = pfOf(true);
+  }
   if (useVision && (!pf.ok || pf.warnings.some((w) => w.startsWith("per_case_cannot_afford_image")))) {
     useVision = false; // 画像の最悪費用が1件上限に収まらない: 画像は解析せず、理由を記録（無断で上限を超えない）
     why.vision = "budget_per_case";
@@ -303,8 +309,8 @@ export async function runShadowProposalJob(a: {
   // 同一性（JUDGMENT_IDENTITY_EFFICIENCY §2）: 登録済みの抽選・他の候補の登録案との照合を、登録案の中に保存する（抽選は変えない）。停止: 環境変数 SHADOW_IDENTITY=off
   const identity = env.SHADOW_IDENTITY === "off" ? undefined : { judge: makeAnthropicIdentityJudge(a.client, { model: t.ticket.model, onDiagnostic: (d) => onDiagnostic({ ...d, reason: d.reason }), effort: think ? SHADOW_THINKING_EFFORT : SHADOW_JUDGE_EFFORT, ...(think ? { thinking: true } : {}) }), model: t.ticket.model };
   if (useVision) {
-    // 画像解析も同じ予算（budget）を共有する。1件あたり最大1枚。取得は既存の安全な画像取得（SSRF・サイズ・時間の検査）
-    const v = makeRealVisionClient({ client: a.client as never, ticket: t.ticket, budget, fetchImage: (u) => fetchPublicImage(u), splitImage: splitPublicImage, model: t.ticket.model, maxImages: 1 });
+    // 画像解析も同じ予算（budget）を共有する。枚数は nImages。取得は既存の安全な画像取得（SSRF・サイズ・時間の検査）
+    const v = makeRealVisionClient({ client: a.client as never, ticket: t.ticket, budget, fetchImage: (u) => fetchPublicImage(u), splitImage: splitPublicImage, model: t.ticket.model, maxImages: nImages });
     tools.vision = markShadowTool(v.vision);
   }
   const clock = basisClock(a.candidate, a.now ?? (() => new Date())); // 収集時刻（評価入口と同じ共通規則）

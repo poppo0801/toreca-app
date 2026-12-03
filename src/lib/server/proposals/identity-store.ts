@@ -96,10 +96,12 @@ export async function loadExistingOpportunities(db: Db, householdId: string, a: 
         });
     }
     // 他の候補の現行の登録案（基準時刻より前に作られた候補だけ。新AIの判断どうしの重複を見つける）
-    const C = await allPages<{ id: string }>(() => t("collection_candidates").select("id").eq("household_id", householdId).lt("created_at", a.basisAt).gte("created_at", since).neq("id", a.candidateId).order("id"));
+    const C = await allPages<{ id: string; status: string }>(() => t("collection_candidates").select("id,status").eq("household_id", householdId).lt("created_at", a.basisAt).gte("created_at", since).neq("id", a.candidateId).order("id"));
     const P = await allPages<PropRow>(() => t("registration_proposals").select("proposal_key,candidate_id,item_no,decision,fields,source_urls,created_at").eq("household_id", householdId).eq("mode", a.mode).is("superseded_at", null).in("decision", ["register", "tentative"]).order("id"));
     if (!C || !P) return fail("proposals_read_failed");
-    const cids = new Set(C.map((c) => c.id));
+    // 除外・期限切れの候補の登録案は、登録されていない終わった情報。照合の相手にしない（一括整理で除外した候補が、新しい登録を止めていた。2026-12）。
+    // 利用者が自分で対象外にした候補は loadLiveTargets が状態つきで渡す
+    const cids = new Set(C.filter((c) => !DEAD_STATUS.has(c.status)).map((c) => c.id));
     for (const p of P) {
       if (cids.has(p.candidate_id)) out.push(asProposal(p));
       // 同じ候補の他の項目（以前の実行で完了した機会）。今回作り直す項目は除く
@@ -120,4 +122,40 @@ export function identityField(id: IdentityResult) {
 }
 export function attachIdentity(r: ProposalRecord, id: IdentityResult): void {
   (r.fields as Record<string, unknown>)._identity = identityField(id);
+}
+
+/** 登録されないまま終わった候補の状態（照合の相手にしない） */
+const DEAD_STATUS: ReadonlySet<string> = new Set(["excluded", "expired"]);
+
+export type LiveTarget = ExistingOpportunity & { state: "registered" | "hidden" | "unregistered" | "excluded_by_user" };
+/**
+ * 最終判断（finalize）で照らす相手を、**いまの時点**で読む。候補の状態を区別する:
+ *  - 登録済みの抽選（registered）・利用者が一覧から隠した抽選（hidden）
+ *  - まだ登録されていない候補の登録案（unregistered）・利用者が自分で対象外にした候補（excluded_by_user）
+ *  - 一括整理・AIの判断・期限切れで除外した候補は渡さない。登録・結び付け済みの候補は抽選そのもので照らすので渡さない
+ * self: 自分自身の登録案（proposal_key）。skipKeys: 同じ候補で処理済みの項目
+ */
+export async function loadLiveTargets(db: Db, householdId: string, a: { now: Date; candidateId: string; skipKeys: ReadonlySet<string> }): Promise<{ ok: true; items: LiveTarget[] } | { ok: false; reason: string }> {
+  const t = (n: string) => (db as unknown as Loose).from(n);
+  const base = await loadExistingOpportunities(db, householdId, { basisAt: a.now.toISOString(), candidateId: a.candidateId, mode: "real" });
+  if (!base.ok) return { ok: false, reason: base.reason };
+  try {
+    const since = new Date(a.now.getTime() - IDENTITY_LOOKBACK_DAYS * 86_400_000).toISOString();
+    const P = await allPages<PropRow>(() => t("registration_proposals").select("proposal_key,candidate_id,item_no,decision,fields,source_urls,created_at").eq("household_id", householdId).eq("mode", "real").is("superseded_at", null).in("decision", ["register", "tentative"]).order("id"));
+    const C = await allPages<{ id: string; status: string; manual_state: string | null; reasons: unknown }>(() => t("collection_candidates").select("id,status,manual_state,reasons").eq("household_id", householdId).gte("created_at", since).order("id"));
+    if (!P || !C) return { ok: false, reason: "candidates_read_failed" };
+    const byId = new Map(C.map((c) => [c.id, c]));
+    const byUser = (c: { manual_state: string | null; reasons: unknown }): boolean => c.manual_state === "dismissed" || (Array.isArray(c.reasons) && c.reasons.some((r) => typeof r === "string" && r.startsWith("利用者が")));
+    const out: LiveTarget[] = base.items.filter((x) => x.kind === "lottery").map((x) => ({ ...x, state: x.archived ? ("hidden" as const) : ("registered" as const) }));
+    for (const p of P) {
+      if (p.candidate_id === a.candidateId && a.skipKeys.has(p.proposal_key)) continue;
+      const c = byId.get(p.candidate_id);
+      if (!c) continue;
+      if (c.status === "pending") out.push({ ...asProposal(p), state: "unregistered" });
+      else if (c.status === "excluded" && byUser(c)) out.push({ ...asProposal(p), state: "excluded_by_user" });
+    }
+    return { ok: true, items: out };
+  } catch {
+    return { ok: false, reason: "read_exception" };
+  }
 }

@@ -17,6 +17,7 @@ import type { LotteryInput } from "@/lib/lottery-input";
 import type { AppData } from "@/types/domain";
 import type { Db } from "@/lib/server/lottery-service";
 import { retrieveIdentityCandidates, opportunityFromRecord, IDENTITY_LABELS, type IdentityRelation } from "@/lib/judgment/xsource/opportunity-identity";
+import { proposalSurfaceEnabled } from "./flag";
 import { loadExistingOpportunities } from "./identity-store";
 
 type Env = Record<string, string | undefined>;
@@ -29,6 +30,10 @@ const LOCAL_SUPABASE = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\]):\d+\/?$/;
  *  - 本番で利用者が承認した開始（PROPOSAL_CONFIRM_PROD_APPROVED=yes。利用者の承認前は設定しない）
  * 停止: PROPOSAL_CONFIRM=off（または未設定）・PROPOSAL_KILL
  */
+/** 候補の画面から、新方式の解析結果で確認・登録できるか（登録案を画面で読める環境。停止: PROPOSAL_KILL） */
+export function candidateConfirmEnabled(env: Env = process.env): boolean {
+  return proposalConfirmEnabled(env) || proposalSurfaceEnabled(env);
+}
 export function proposalConfirmEnabled(env: Env = process.env): boolean {
   if (env.PROPOSAL_CONFIRM !== "on") return false;
   if (env.PROPOSAL_KILL === "on" || env.PROPOSAL_KILL === "1" || env.PROPOSAL_KILL === "yes") return false;
@@ -87,18 +92,18 @@ export function productNames(value: string): string[] {
 }
 
 /** 登録案の項目 → 既存の登録フォームの下書き（AIの読み取り結果と同じ形に写し、既存の正規化・マスター照合を通す。値はAIの出力のまま） */
-export function draftFromProposal(p: Pick<ProposalRowForConfirm, "fields" | "source_urls" | "apply_unit">, data: AppData, now: Date, sourceUrl?: string): LotteryDraft {
+export function draftFromProposal(p: Pick<ProposalRowForConfirm, "fields" | "source_urls" | "apply_unit">, data: AppData, now: Date, sourceUrl?: string, override?: { chain: string; store: string; products: { name: string; quantity: number; unit: string | null }[] }): LotteryDraft {
   const f = p.fields;
   const v = (k: string): string => String(f[k]?.value ?? "").trim();
   const receive = v("receive_method");
   // 店舗の値（系列名＋店舗名のことが多い）を、登録済みの系列（名称・別名）で分ける。分けられなければ系列名として渡し、店舗は空（既存のマスター照合・人の選択に任せる。仮のマスターを増やさない）
-  const split = splitChainStore(v("store"), data);
+  const split = override ? { chain: override.chain, store: override.store } : splitChainStore(v("store"), data);
   const raw = {
     is_lottery_announcement: true,
     chain_name: split.chain,
     store_name: split.store,
     // 1つの機会に複数の商品（「A／B」）: 商品ごとに分けて既存の商品マスターと照合する（1つの名前のまま写すと、存在しない商品として扱われ、仮の商品が増える）
-    products: productNames(v("product")).map((name) => ({ name, code: "", quantity: 1, unit: null })),
+    products: override ? override.products.map((p) => ({ name: p.name, code: "", quantity: p.quantity, unit: p.unit })) : productNames(v("product")).map((name) => ({ name, code: "", quantity: 1, unit: null })),
     apply_start: flex(v("apply_start")),
     apply_deadline: flex(v("deadline")),
     result_date: flex(v("result_at")),
@@ -112,7 +117,7 @@ export function draftFromProposal(p: Pick<ProposalRowForConfirm, "fields" | "sou
     limit_max_count: /^\d+$/.test(v("per_person_limit")) ? Math.min(99, Math.max(1, Number(v("per_person_limit")))) : null,
     conditions_text: v("conditions").slice(0, 2000),
     announcement_method: v("result_method").slice(0, 200),
-    notes: "新AIの登録案から作成（人が確認して確定）",
+    notes: "",
   };
   const ex = normalizeExtraction(raw, now);
   return buildDraft(ex, data, { sourceUrl: sourceUrl ?? p.source_urls[0] });
@@ -147,7 +152,7 @@ export async function candidateItems(db: Db, householdId: string, candidateId: s
     }
     // 新方式の自動の確定（auto-apply.ts。候補の draft.autoApply に項目ごとに記録。人の確定の記録とは分ける）
     const cd = (await t("collection_candidates").select("draft").eq("household_id", householdId).eq("id", candidateId).maybeSingle()) as { data: { draft: { autoApply?: Record<string, { action?: string; lotteryId?: string }> } | null } | null };
-    for (const [k, s] of Object.entries(cd.data?.draft?.autoApply ?? {})) if ((s.action === "created" || s.action === "linked") && s.lotteryId && keys.includes(k) && !confirmed.has(k)) confirmed.set(k, s.lotteryId);
+    for (const [k, s] of Object.entries(cd.data?.draft?.autoApply ?? {})) if ((s.action === "created" || s.action === "linked" || s.action === "updated") && s.lotteryId && keys.includes(k) && !confirmed.has(k)) confirmed.set(k, s.lotteryId);
   }
   return { keys, confirmed };
 }
@@ -175,7 +180,7 @@ export async function checkConfirmable(db: Db, householdId: string, proposalId: 
   else if (multi && c.data.lottery_id && ![...items.confirmed.values()].includes(c.data.lottery_id)) needsAck.push("この候補は旧方式ですでに1件の抽選に登録されています。その抽選と同じ機会でないか確認してください");
   const id = row.fields._identity?.identity;
   const identity = { relation: id?.relation ?? null, label: id ? (id.pending ? "未照合" : IDENTITY_LABELS[id.relation]) : "未照合（照合の結果なし）", targetId: id?.targetId ?? null, verified: !!id?.verified, pending: id?.pending ?? (id ? null : "none") };
-  if (identity.pending) blockers.push("既存の登録との照合が終わっていません（未照合）。照合が終わるまで確定しません（保留・除外はできます）");
+  if (identity.pending) needsAck.push("登録済みの抽選との照合がまだ終わっていません。同じ抽選が登録されていないか確認してください");
   else if ((identity.relation === "same" || identity.relation === "update") && identity.verified) needsAck.push(`AIは「${identity.label}」と判断しています（照合先: ${identity.targetId?.startsWith("p:") ? "別の候補の登録案" : "登録済みの抽選"}）。新規に登録するなら、別の機会であることを確認してください`);
   // 照合の後に作られた似た抽選（候補の検索だけ）。照合の時刻＝この版の判断の時刻
   const since = id?.at ?? row.judged_at ?? null;

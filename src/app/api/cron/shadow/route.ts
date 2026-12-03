@@ -8,6 +8,7 @@ import { verifyImageReadings } from "@/lib/server/shadow/image-verifier";
 import { makeWebSearchProvider } from "@/lib/judgment/xsource/web-search-provider";
 import { runShadowProposalJob, runTriageJob } from "@/lib/server/shadow/proposal-job";
 import { makeAnthropicTriage } from "@/lib/judgment/xsource/triage";
+import { makeAnthropicFinalizer } from "@/lib/judgment/xsource/finalize";
 import { runShadowWorker } from "@/lib/server/shadow/worker";
 
 export const dynamic = "force-dynamic";
@@ -42,10 +43,12 @@ async function handle(req: NextRequest) {
   const triageAi = process.env.SHADOW_TRIAGE === "off" ? undefined : makeAnthropicTriage(client as never);
   const proposalJob = proposalMode ? (a: Parameters<NonNullable<Parameters<typeof runShadowWorker>[0]["proposalJob"]>>[0]) => runShadowProposalJob({ db, ...a, client: client as never, runBudget: callBudget, searchProvider: makeWebSearchProvider(client as never, "claude-haiku-5-5"), ...(triageAi ? { triageAi } : {}) }) : undefined;
   const triageJob = proposalMode && triageAi ? (a: Parameters<NonNullable<Parameters<typeof runShadowWorker>[0]["triageJob"]>>[0]) => runTriageJob({ db, ...a, ai: triageAi }) : undefined;
+  // 2026-12: 登録内容の最終判断（系列・店舗・商品・照合を別々に決める）。停止: 環境変数 SHADOW_FINALIZE=off（確定待ちのまま候補に残る）
+  const startedMs = Date.now();
   const work = async () => {
     // NEW_AI_LAUNCH: 新方式の自動の確定（判断の主体が新方式・自動登録 ON のときだけ動く。それ以外は何もしない）
     const { makeAutoApplyHooks } = await import("@/lib/server/proposals/auto-apply-hooks");
-    const result = await runShadowWorker({ db, model, ...(proposalJob ? { proposalJob, autoApply: makeAutoApplyHooks(db), ...(triageJob ? { triageJob } : {}) } : {}), imageVerify, listModel: makeAnthropicListModel(client), callBudget, workerId: `cron-${crypto.randomUUID().slice(0, 8)}`, limit: 6, timeBudgetMs: 280_000, ...(proposalJob ? { perJobTimeoutMs: 150_000 } : {}) });
+    const result = await runShadowWorker({ db, model, ...(proposalJob ? { proposalJob, autoApply: makeAutoApplyHooks(db, process.env.SHADOW_FINALIZE === "off" ? undefined : { ai: makeAnthropicFinalizer(client as never), deadlineMs: startedMs + 285_000 }), ...(triageJob ? { triageJob } : {}) } : {}), imageVerify, listModel: makeAnthropicListModel(client), callBudget, workerId: `cron-${crypto.randomUUID().slice(0, 8)}`, limit: 6, timeBudgetMs: 280_000, ...(proposalJob ? { perJobTimeoutMs: 150_000 } : {}) });
     // 保持期限の掃除（期限を過ぎた記録・終了済みジョブ）。失敗しても本処理には影響しない
     await (db as unknown as { rpc: (n: string) => PromiseLike<unknown> }).rpc("shadow_purge").then(
       () => undefined,

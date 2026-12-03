@@ -4,7 +4,8 @@ import { revalidatePath } from "next/cache";
 import { currentHouseholdId, loadAppData, saveLottery, type Db } from "@/lib/server/lottery-service";
 import type { LotteryInput } from "@/lib/lottery-input";
 import { appendSourceUrl } from "@/lib/server/collector/run";
-import { checkConfirmable, draftFromProposal, linkProposalToLottery, proposalConfirmEnabled, saveProposalLottery, type ConfirmCheck } from "@/lib/server/proposals/confirm";
+import { checkConfirmable, draftFromProposal, linkProposalToLottery, candidateConfirmEnabled, saveProposalLottery, type ConfirmCheck } from "@/lib/server/proposals/confirm";
+import { opportunitiesOf } from "@/lib/server/proposals/candidate-view";
 import type { LotteryDraft } from "@/lib/lottery-match";
 import { createClient } from "@/lib/supabase/server";
 
@@ -30,17 +31,26 @@ async function ctx(): Promise<{ db: Db; householdId: string; userId: string } | 
 }
 
 export async function prepareConfirmAction(input: { proposalId: string; version: number }): Promise<R<{ check: ConfirmCheck; draft: LotteryDraft | null }>> {
-  if (!proposalConfirmEnabled()) return { ok: false, error: "この機能は有効になっていません" };
+  if (!candidateConfirmEnabled()) return { ok: false, error: "この機能は有効になっていません" };
   const c = await ctx();
   if (!c) return { ok: false, error: "ログインが必要です" };
   const { row, check } = await checkConfirmable(c.db, c.householdId, String(input.proposalId), Number(input.version));
   if (!row) return { ok: false, error: check.blockers[0] ?? "登録案が見つかりません", check };
-  const draft = check.ok ? draftFromProposal(row, await loadAppData(c.db, c.householdId), new Date()) : null;
+  let draft: LotteryDraft | null = null;
+  if (check.ok) {
+    // 最終判断があれば、その系列・店舗・商品をそのままフォームに入れる（無ければ調査の値）
+    const data = await loadAppData(c.db, c.householdId);
+    const cand = ((await c.db.from("collection_candidates").select("draft,source_url").eq("id", row.candidate_id).maybeSingle()).data ?? null) as { draft: unknown; source_url: string | null } | null;
+    const now = new Date();
+    draft = draftFromProposal(row, data, now, cand?.source_url ?? undefined);
+    const o = opportunitiesOf({ draft: cand?.draft ?? null, reasons: [], source_url: cand?.source_url ?? null }, [{ ...row, item_no: 1 } as never], data, now)[0];
+    if (o?.input) draft = { ...draft, input: o.input, modePending: o.modePending };
+  }
   return { ok: true, check, draft };
 }
 
 export async function linkProposalAction(input: { proposalId: string; version: number; lotteryId: string; ack?: boolean }): Promise<R> {
-  if (!proposalConfirmEnabled()) return { ok: false, error: "この機能は有効になっていません" };
+  if (!candidateConfirmEnabled()) return { ok: false, error: "この機能は有効になっていません" };
   const c = await ctx();
   if (!c) return { ok: false, error: "ログインが必要です" };
   const r = await linkProposalToLottery(c.db, c.householdId, { proposalId: String(input.proposalId), version: Number(input.version), lotteryId: String(input.lotteryId), ack: !!input.ack, actor: c.userId, appendSource: appendSourceUrl });
@@ -54,7 +64,7 @@ export async function linkProposalAction(input: { proposalId: string; version: n
  * 保存は既存の saveLottery（候補の確認・登録と同じ扱い: 応募の記録は作らない・要チェックにしない）
  */
 export async function saveProposalLotteryAction(input: { proposalId: string; version: number; input: LotteryInput; ack?: boolean }): Promise<{ ok: true; createdIds: string[] } | { ok: false; error: string }> {
-  if (!proposalConfirmEnabled()) return { ok: false, error: "この機能は有効になっていません" };
+  if (!candidateConfirmEnabled()) return { ok: false, error: "この機能は有効になっていません" };
   const c = await ctx();
   if (!c) return { ok: false, error: "ログインが必要です" };
   const r = await saveProposalLottery(c.db, c.householdId, {

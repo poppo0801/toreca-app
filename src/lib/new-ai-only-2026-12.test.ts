@@ -61,9 +61,9 @@ describe("一次判定の検証（客観的な整合だけ）", () => {
 
 describe("深さごとの資源と、深くして調べ直す項目", () => {
   const base = shadowProposalLimits(true);
-  it("quick は思考・検索・画像なしの短い調査、standard は検索なし、deep は従来の全て", () => {
-    expect(depthPlan("quick", base)).toMatchObject({ think: false, search: false, vision: false, upper: false, limits: { maxTurns: 2, maxFetches: 2, maxSearches: 0 } });
-    expect(depthPlan("standard", base)).toMatchObject({ think: true, search: false, vision: true, limits: { maxTurns: 5, maxFetches: 5, maxSearches: 0 } });
+  it("quick は思考・検索・画像なしの短い調査、standard は検索も画像も使える、deep は従来の全て", () => {
+    expect(depthPlan("quick", base)).toMatchObject({ think: false, search: false, vision: false, upper: false, limits: { maxTurns: 3, maxFetches: 3, maxSearches: 0 } });
+    expect(depthPlan("standard", base)).toMatchObject({ think: true, search: true, vision: true, limits: { maxTurns: 6, maxFetches: 6 } });
     expect(depthPlan("deep", base)).toMatchObject({ think: true, search: true, vision: true, upper: true, limits: base });
   });
   it("quick は確定しなかった項目すべて、standard は資源の上限で打ち切られた項目だけを深くする。deep は上げない", () => {
