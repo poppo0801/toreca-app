@@ -60,6 +60,9 @@ describe("登録内容の最終判断", () => {
     expect(check({ action: "exclude", quote: "抽選販売" })).toEqual([]);
     expect(check({ action: "exclude", quote: "受付は終了しました" }).join()).toContain("原文に無い");
   });
+  it("文章に混ざった呼び出しの記号は落とす", () => {
+    expect(parsePlan(raw({ reason: "商品を決められない。</reason> <parameter n" }))!.reason).toBe("商品を決められない。");
+  });
   it("形になっていない出力は null", () => {
     expect(parsePlan(null)).toBeNull();
     expect(parsePlan({ action: "delete" })).toBeNull();

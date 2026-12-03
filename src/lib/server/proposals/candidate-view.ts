@@ -5,6 +5,7 @@
 import type { LotteryInput } from "@/lib/lottery-input";
 import type { LotteryDraft } from "@/lib/lottery-match";
 import type { AppData } from "@/types/domain";
+import { stripMarkup } from "@/lib/judgment/xsource/finalize";
 import { draftFromProposal } from "./confirm";
 import { fieldsWithChanges, inputsFromPlan, readPlans } from "./finalize-job";
 import type { AutoItemState } from "./auto-apply";
@@ -109,7 +110,7 @@ export function opportunitiesOf(c: { draft: unknown; reasons: string[]; source_u
       summary: dr?.summary ?? null,
       modePending: plan ? false : !!dr?.modePending,
       rows,
-      reason,
+      reason: reason ? stripMarkup(reason) : null,
       lotteryId: st?.lotteryId ?? null,
     };
   });
