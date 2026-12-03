@@ -6,7 +6,8 @@ import { NOT_INTERNAL_TEASER } from "@/lib/collector/teaser-filter";
 import { conditionsFromRow } from "@/lib/server/collector/run";
 import { loadAppData } from "@/lib/server/lottery-service";
 import { proposalPreviewEnabled, proposalShadowViewEnabled } from "@/lib/server/proposals/flag";
-import { proposalConfirmEnabled } from "@/lib/server/proposals/confirm";
+import { candidateConfirmEnabled } from "@/lib/server/proposals/confirm";
+import { draftOfOpportunities, opportunitiesOf, type OpportunityView } from "@/lib/server/proposals/candidate-view";
 import { loadProposals } from "@/lib/server/proposals/store";
 import { isSupabaseMode } from "@/lib/supabase/env";
 import { createClient } from "@/lib/supabase/server";
@@ -26,7 +27,7 @@ export default async function CandidatesPage({ searchParams }: { searchParams?: 
   const now = new Date();
   const cols = "id,source_id,title,source_url,status,reasons,draft,lottery_id,fetched_at,job_state,kind,attempts,next_run_at,last_error,due_at,last_changed_at,memo_id,triage,manual_state,manual_reason";
   const [rev, settings, closed, appData] = await Promise.all([
-    db.from("collection_candidates").select(cols).eq("job_state", "review").in("status", ["pending", "failed"]).is("lottery_id", null).or(NOT_INTERNAL_TEASER).order("created_at", { ascending: false }).limit(500),
+    db.from("collection_candidates").select(cols).eq("job_state", "review").in("status", ["pending", "failed"]).or(NOT_INTERNAL_TEASER).order("created_at", { ascending: false }).limit(500),
     db.from("collection_settings").select("*").limit(1).maybeSingle(),
     closedReviewIds(db as never, now).catch(() => new Set<string>()),
     loadAppData(db as never, hh.data.id).catch(() => null),
@@ -46,12 +47,19 @@ export default async function CandidatesPage({ searchParams }: { searchParams?: 
     const ids = [...new Set([...withProps, ...recent])].filter((id) => !seen.has(id)).slice(0, 400);
     for (let i = 0; i < ids.length; i += 100) extra.push(...(((await db.from("collection_candidates").select(cols).in("id", ids.slice(i, i + 100))).data ?? []) as NonNullable<typeof rev.data>));
   }
-  const candidates = [...(rev.data ?? []), ...(extra ?? [])]
-    .filter((c) => evalScope || !closed.has(c.id))
-    .map((c) => ({ ...c, assess: appData && cond ? assessRow({ draft: c.draft, due_at: c.due_at, source_url: c.source_url, memo_id: (c as { memo_id?: string | null }).memo_id }, appData, now, important, cond) : null }));
-  // 新AIの登録案（プレビュー）。開発専用・既定OFF（ローカル環境かつ PROPOSAL_PREVIEW=on のときだけ読む。本番では常に無効）
-  const shadowView = proposalShadowViewEnabled(); // 本番シャドー: 読み取り（現行の候補と並べて見る）とレビューの記録だけ。登録案の生成は画面から行えない
+  // 新方式の解析結果（登録案）。一覧・詳細・「確認・登録」の正式なデータ。停止: PROPOSAL_KILL（旧方式の下書きがあればそれを使う）
+  const shadowView = proposalShadowViewEnabled();
   const preview = proposalPreviewEnabled() || shadowView;
-  const proposals = preview ? await loadProposals(db as never, candidates.map((c) => c.id)).catch(() => ({})) : undefined;
-  return <CandidatesView candidates={candidates as unknown as CandidateView[]} proposals={proposals} proposalPreview={preview} proposalShadow={shadowView} proposalConfirm={preview && proposalConfirmEnabled()} evalScope={evalScope} />;
+  const rowsAll = [...(rev.data ?? []), ...(extra ?? [])].filter((c) => evalScope || !closed.has(c.id));
+  const proposals = preview ? await loadProposals(db as never, rowsAll.map((c) => c.id)).catch(() => ({}) as Awaited<ReturnType<typeof loadProposals>>) : undefined;
+  const candidates = rowsAll
+    .map((c) => {
+      const ps = proposals?.[c.id] ?? [];
+      const ops: OpportunityView[] = appData && ps.length ? opportunitiesOf({ draft: c.draft, reasons: (c.reasons ?? []) as string[], source_url: c.source_url }, ps, appData, now) : [];
+      const draft = draftOfOpportunities(c.draft as object | null, ops);
+      return { ...c, draft, opportunities: ops, assess: appData && cond && (ops.length > 0 || !preview) ? assessRow({ draft, due_at: c.due_at, source_url: c.source_url, memo_id: (c as { memo_id?: string | null }).memo_id } as never, appData, now, important, cond) : null };
+    })
+    // 抽選に結び付いた候補（更新の見込み）は、新方式が新しい機会として読み取ったものだけを出す
+    .filter((c) => evalScope || !c.lottery_id || c.opportunities.some((o) => o.state === "open"));
+  return <CandidatesView candidates={candidates as unknown as CandidateView[]} proposals={proposals} proposalPreview={preview} proposalShadow={shadowView} proposalConfirm={preview && candidateConfirmEnabled()} evalScope={evalScope} />;
 }

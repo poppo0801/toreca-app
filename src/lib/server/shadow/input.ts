@@ -59,9 +59,10 @@ export type PrepareResult = { ok: true; seeds: EvidenceSeed[] } | { ok: false; r
  *  - 投稿本文・ページ本文: 公開告知として確認できる取得方法・公開のhttps（X・公開ページ）であること
  *  - 全ての本文（リンク先・画像読み取りを含む）: 伏せ字を通し、認証・秘密の実値・入力された私的な値が残っていないこと
  */
-export function prepareShadowEvidence(stored: StoredEvidence | null): PrepareResult {
+/** allowListCard: 公開の一覧ページのカード（list_card）も公開告知として扱う（新方式の登録案。取得元の公開ページをAIが読みに行く）。URLの検査・秘密の検査は同じ */
+export function prepareShadowEvidence(stored: StoredEvidence | null, o: { allowListCard?: boolean } = {}): PrepareResult {
   if (!stored || !stored.text) return { ok: false, reason: "no_evidence" };
-  if (!isPublicNotice({ via: stored.via, url: stored.url })) return { ok: false, reason: "not_public" };
+  if (!isPublicNotice({ via: o.allowListCard && stored.via === "list_card" ? "web_fetch" : stored.via, url: stored.url })) return { ok: false, reason: "not_public" };
   const seeds = seedsFromStored(stored.url, stored).map((s, n) => ({ ...s, url: `https://evidence.invalid/${n + 1}`, text: s.text == null ? null : redact(s.text) }));
   if (seeds.some((s) => s.text != null && detectLeaks(s.text).length > 0)) return { ok: false, reason: "secret_detected" };
   return { ok: true, seeds };

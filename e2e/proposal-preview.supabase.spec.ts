@@ -183,6 +183,7 @@ test("実AIの登録案の表示（モード・費用）・再評価後の差分
   await page.goto("/lotteries/candidates");
   await page.getByTestId("candidate-card").first().getByRole("button").first().click();
   const panel = page.getByTestId("candidate-detail").getByTestId("proposal-preview");
+  await panel.locator("summary").first().click();
   await expect(panel.getByTestId("proposal-mode")).toHaveText("実AI");
   await expect(panel).toContainText("実AIが作成した登録案です（正しさは未検証。人が確認してください）");
   await expect(panel).toContainText("費用 0.41円");
@@ -195,6 +196,7 @@ test("実AIの登録案の表示（モード・費用）・再評価後の差分
   await page.goto("/lotteries/candidates");
   await page.getByTestId("candidate-card").first().getByRole("button").first().click();
   const p2 = page.getByTestId("candidate-detail").getByTestId("proposal-preview");
+  await p2.locator("summary").first().click();
   await expect(p2.getByTestId("proposal-review-state")).toContainText("再評価で内容が変わりました");
   await expect(p2.getByTestId("proposal-diff")).toContainText("店舗: 新宿本店 → 新宿西口店");
   await expect(p2.getByTestId("proposal-diff")).toContainText("前回レビューは v1・現行は v2");
@@ -205,7 +207,7 @@ test("実AIの登録案の表示（モード・費用）・再評価後の差分
   const pageLink = p2.getByTestId("proposal-evidence").first().getByRole("link", { name: /shop\.example\.invalid.*取得 11-20 19:00/ }); // 日本時間
   await expect(pageLink).toHaveAttribute("href", "https://shop.example.invalid/e/1");
   await page.screenshot({ path: "test-results/parity-evidence-390.png" });
-  await page.keyboard.press("Escape");
+  await page.goto("/lotteries/candidates?scope=eval");
   const sum = page.getByTestId("proposal-summary");
   await expect(sum).toContainText("1候補・1件");
   await expect(sum).toContainText("レビュー済 1件（修正あり 1・却下 0・保留 0）");
@@ -224,6 +226,7 @@ test("実AIの登録案の表示（モード・費用）・再評価後の差分
   await page.goto("/lotteries/candidates");
   await page.getByTestId("candidate-card").first().getByRole("button").first().click();
   const p3 = page.getByTestId("candidate-detail").getByTestId("proposal-preview");
+  await p3.locator("summary").first().click();
   const ex = p3.getByTestId("proposal-card").filter({ has: page.getByTestId("proposal-decision").filter({ hasText: "除外案" }) });
   await expect(ex.getByTestId("proposal-decision")).toHaveText("除外案・要確認");
   await expect(ex.getByTestId("proposal-held")).toContainText("応募先のページを確認できないまま除外としている");
@@ -238,6 +241,7 @@ test("実AIの登録案の表示（モード・費用）・再評価後の差分
   await page.goto("/lotteries/candidates");
   await page.getByTestId("candidate-card").first().getByRole("button").first().click();
   const p4 = page.getByTestId("candidate-detail").getByTestId("proposal-preview");
+  await p4.locator("summary").first().click();
   const idLine = p4.getByTestId("proposal-identity").first();
   await expect(idLine).toContainText("照合: 既存の更新・補足");
   await expect(idLine).toContainText("予定: 既存を更新・補足する");
@@ -249,7 +253,7 @@ test("実AIの登録案の表示（モード・費用）・再評価後の差分
 });
 
 // PILOT_READINESS §3: 人が確定する登録案（既定OFF。PROPOSAL_CONFIRM=on の実行だけ）
-test("人が確定する登録案: 既存と同じなら結び付け（確認つき）・未照合は確定できない（390px）", async ({ page }) => {
+test("人が確定する登録案: 既存と同じなら結び付け（確認つき）・未照合は確認してから（390px）", async ({ page }) => {
   test.skip(!on || process.env.PROPOSAL_CONFIRM !== "on", "PROPOSAL_PREVIEW=on かつ PROPOSAL_CONFIRM=on の実行だけ");
   test.setTimeout(240_000);
   await page.setViewportSize({ width: 390, height: 844 });
@@ -264,22 +268,18 @@ test("人が確定する登録案: 既存と同じなら結び付け（確認つ
   await a.from("registration_proposals").insert({ ...base, item_no: 2, item_label: "《渋谷西口店（東京）- 1件》", proposal_key: "bb22cc33dd44ee55ff66aa11", input_hash: "7777777777777777", fields: f("渋谷西口店", { relation: "unknown", targetId: null, action: "ask_human", why: "読み取りに失敗", verified: false, needsHuman: true, pending: "load_failed", retrieved: 0, candidates: [] }) as never } as never);
   await page.goto("/lotteries/candidates");
   await page.getByTestId("candidate-card").first().getByRole("button").first().click();
-  const panel = page.getByTestId("candidate-detail").getByTestId("proposal-preview");
-  const card1 = panel.getByTestId("proposal-card").filter({ hasText: "新宿本店" }).first();
-  const card2 = panel.getByTestId("proposal-card").filter({ hasText: "渋谷西口店" }).first();
-  // 未照合は確定できない
-  await card2.getByTestId("proposal-confirm-open").click();
-  await expect(card2.getByTestId("proposal-confirm-blocker")).toContainText("照合が終わっていません");
-  await expect(card2.getByTestId("proposal-confirm-create")).toHaveCount(0);
-  // 既存と同じ（検証済み）: 新規にするには確認が要る。結び付けは表示された照合先だけ
-  await card1.getByTestId("proposal-confirm-open").click();
-  await expect(card1.getByTestId("proposal-confirm-ack-reason")).toContainText("既存と同じ");
-  await expect(card1.getByTestId("proposal-confirm-create")).toBeDisabled();
-  await card1.getByTestId("proposal-confirm").scrollIntoViewIfNeeded();
+  const detail = page.getByTestId("candidate-detail");
+  const op1 = detail.getByTestId("opportunity").filter({ hasText: "新宿本店" }).first();
+  const op2 = detail.getByTestId("opportunity").filter({ hasText: "渋谷西口店" }).first();
+  // 未照合: 止めずに、確認を求める
+  await op2.getByTestId("candidate-register").click();
+  await expect(op2.getByTestId("opportunity-ack")).toContainText("照合がまだ終わっていません");
+  // 既存と同じ（検証済み）: 確認を求め、表示された照合先に結び付けられる
+  await op1.getByTestId("candidate-register").click();
+  await expect(op1.getByTestId("opportunity-ack")).toContainText("既存と同じ");
   await page.screenshot({ path: "test-results/pilot-confirm-390.png" });
-  await card1.getByTestId("proposal-confirm-link").click();
+  await op1.getByRole("button", { name: "同じ抽選として結び付け" }).first().click();
   // LIVE_SNAPSHOT_REVIEW: この投稿には機会が2件ある。1件を結び付けても候補は処理済みにせず（もう1件の機会を隠さない）、確定の記録は項目ごとに残る
-  await expect(card1.getByTestId("proposal-confirm-msg")).toContainText("既存の抽選に結び付けました");
   await expect.poll(async () => ((await a.from("registration_proposal_reviews").select("note").eq("proposal_key", "aa11bb22cc33dd44ee55ff66")).data ?? []).map((x) => x.note).join(), { timeout: 15_000 }).toContain("既存に結び付け");
   const after = (await a.from("lotteries").select("source_urls").eq("id", lot).single()).data!;
   expect(after.source_urls).toContain(evidence.url);

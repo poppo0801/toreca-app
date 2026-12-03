@@ -129,7 +129,7 @@ export async function triageCandidate(a: { db: Db; householdId: string; candidat
 export function itemsToEscalate(effort: TriageEffort, records: readonly { itemNo: number; decision: string; verified: boolean; endReason: string }[]): number[] {
   if (effort === "deep") return [];
   const settled = (r: { decision: string; verified: boolean }) => r.verified && (r.decision === "register" || r.decision === "exclude");
-  const cutOff = new Set(["limit_turns", "limit_fetches", "limit_cost", "limit_calls", "limit_time", "no_progress", "agent_failed"]);
+  const cutOff = new Set(["limit_turns", "limit_fetches", "limit_cost", "limit_calls", "limit_time", "no_progress", "agent_failed", "unreachable"]);
   return records.filter((r) => !settled(r) && (effort === "quick" || r.decision === "none" || !r.verified || cutOff.has(r.endReason))).map((r) => r.itemNo);
 }
 

@@ -91,6 +91,8 @@ export interface CandidateView {
   triage?: string | null;
   manual_state?: string | null;
   manual_reason?: string | null;
+  /** 新方式が読み取った応募機会（0件＝まだ判定していない） */
+  opportunities?: import("@/lib/server/proposals/candidate-view").OpportunityView[];
   /** 情報充実度（A〜E）・対応優先度・項目別の出典。確認待ちの候補だけ（表示のたびに再計算） */
   assess?: RowAssess | null;
 }

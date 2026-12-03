@@ -365,10 +365,10 @@ export function ProposalPreview({ proposals, shadow, candidateId, confirmable }:
       router.refresh();
     });
   return (
-    <details className="rounded-lg border p-2" data-testid="proposal-preview" open={proposals.length > 0}>
-      <summary className="cursor-pointer text-xs font-medium">新AIの登録案（プレビュー）{proposals.length > 0 ? `　${proposals.length}件` : ""}</summary>
+    <details className="rounded-lg border p-2" data-testid="proposal-preview">
+      <summary className="cursor-pointer text-xs font-medium">AIの判断の記録{proposals.length > 0 ? `　${proposals.length}件` : ""}</summary>
       <div className="mt-2 space-y-2">
-        <p className="text-[11px] text-muted-foreground">{shadow ? "並行稼働の試験結果です（現行の候補とは独立）。承認は記録だけで、抽選は登録されません。" : "開発用のプレビューです。承認は記録だけで、抽選は登録されません。"}</p>
+        <p className="text-[11px] text-muted-foreground">{shadow ? "AIが調べた内容と根拠です。ここでの「正しい・修正」は記録だけで、抽選は変わりません。" : "開発用の記録です。承認は記録だけで、抽選は登録されません。"}</p>
         {proposals.length === 0 ? (
           <p className="text-muted-foreground" data-testid="proposal-empty">
             まだ登録案がありません。

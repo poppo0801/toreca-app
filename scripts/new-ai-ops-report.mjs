@@ -107,6 +107,7 @@ const outcomeOf = (c) => {
   if (c.draft?.bulkReset) return "一括整理";
   const acts = Object.values(c.draft?.autoApply ?? {}).map((s) => s.action);
   if (acts.includes("created")) return "登録";
+  if (acts.includes("updated")) return "更新（登録済みの抽選）";
   if (acts.includes("linked")) return "重複（既存に結び付け）";
   if (acts.length && acts.every((a) => a === "excluded")) return "除外（調査の後）";
   if (c.status === "excluded" && c.draft?.triage && /一次判定/.test(c.reasons?.[0] ?? "")) return "除外（一次判定）";
@@ -135,6 +136,8 @@ const kinds = tally(jd.map((j) => j.record?.kind ?? j.status));
 console.log(`  実行の種類: ${JSON.stringify(kinds)}`);
 const tri = jd.filter((j) => j.record?.kind === "triage");
 if (tri.length) console.log(`  一次判定: ${tri.length}回・${yen(tri.reduce((a, j) => a + Number(j.cost_jpy ?? 0), 0))}（平均 ${yen(tri.reduce((a, j) => a + Number(j.cost_jpy ?? 0), 0) / tri.length)}）・判断 ${JSON.stringify(tally(tri.map((j) => j.record.scope)))}・深さ ${JSON.stringify(tally(tri.map((j) => j.record.effort)))}`);
+const fin = jd.filter((j) => j.record?.kind === "finalize");
+if (fin.length) console.log(`  最終判断: ${fin.length}回・${yen(fin.reduce((a, j) => a + Number(j.cost_jpy ?? 0), 0))}（平均 ${yen(fin.reduce((a, j) => a + Number(j.cost_jpy ?? 0), 0) / fin.length)}）`);
 const ps = jd.filter((j) => j.record?.kind === "proposal_shadow" && j.record?.effort);
 if (ps.length) console.log(`  調査の深さ別の費用: ${Object.entries(ps.reduce((m, j) => { const k = j.record.effort; (m[k] ??= { n: 0, c: 0 }); m[k].n++; m[k].c += Number(j.cost_jpy ?? 0); return m; }, {})).map(([k, v]) => `${k} ${v.n}回 平均${yen(v.c / v.n)}`).join("・")}・深くして調べ直し ${ps.filter((j) => j.record.escalated?.length).length}回`);
 

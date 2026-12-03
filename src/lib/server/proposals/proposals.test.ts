@@ -158,7 +158,7 @@ describe("静的確認: 登録案の機能は、抽選・応募・購入・通�
     expect(run.indexOf("proposalAfterCandidate(")).toBeGreaterThan(run.indexOf("shadow.schedule("));
   });
   it("登録案のコードを import する非テストのファイルは、想定した入口だけ（候補の画面・その操作・収集の接続口・登録案の部品・新方式の自動の確定の入口（NEW_AI_LAUNCH））", () => {
-    const allowed = new Set(["src/app/api/cron/shadow/route.ts", "src/lib/server/shadow/proposal-job.ts", "src/lib/server/shadow/worker.ts", /* 2026-12: 新方式の一次判定（シャドーのワーカーの一部） */ "src/lib/server/shadow/triage-job.ts", "src/app/(app)/lotteries/candidates/page.tsx", "src/app/(app)/lotteries/candidates/proposal-actions.ts", "src/lib/server/collector/proposal-hook.ts", "src/components/proposal-preview.tsx", "src/components/candidates-view.tsx", "src/lib/judgment/xsource/vision-real.ts", "src/lib/server/collector/link-recheck.ts", "src/lib/server/collector/db-host-gate.ts", "src/lib/server/collector/image-intake.ts", /* PILOT_READINESS: 人が確定する登録案（既定OFF・proposalConfirmEnabled） */ "src/app/(app)/lotteries/candidates/confirm-actions.ts", "src/components/proposal-confirm.tsx"]);
+    const allowed = new Set(["src/app/api/cron/shadow/route.ts", "src/lib/server/shadow/proposal-job.ts", "src/lib/server/shadow/worker.ts", /* 2026-12: 新方式の一次判定（シャドーのワーカーの一部） */ "src/lib/server/shadow/triage-job.ts", "src/app/(app)/lotteries/candidates/page.tsx", "src/app/(app)/lotteries/candidates/proposal-actions.ts", "src/lib/server/collector/proposal-hook.ts", "src/components/proposal-preview.tsx", "src/components/candidates-view.tsx", "src/lib/judgment/xsource/vision-real.ts", "src/lib/server/collector/link-recheck.ts", "src/lib/server/collector/db-host-gate.ts", "src/lib/server/collector/image-intake.ts", /* PILOT_READINESS: 人が確定する登録案（既定OFF・proposalConfirmEnabled） */ "src/app/(app)/lotteries/candidates/confirm-actions.ts", "src/components/proposal-confirm.tsx", /* 2026-12: 候補の画面の応募機会の表示と「確認・登録」 */ "src/components/opportunity-register.tsx", "src/components/auto-collect-view.tsx"]);
     const users = walk("src").filter((f) => !/\.test\.tsx?$/.test(f) && !f.startsWith("src/lib/server/proposals/") && /server\/proposals\//.test(readFileSync(f, "utf8")));
     for (const f of users) expect(allowed.has(f.split("\\").join("/")), f).toBe(true);
   });
@@ -337,10 +337,10 @@ describe("正解の記録の AI の写し（PRODUCTION_PARITY: 以前は16項目
 });
 
 describe("PILOT_READINESS: 人が確定する登録案の操作は既定OFFのスイッチの内側だけ", () => {
-  it("confirm-actions の全ての操作が、最初に proposalConfirmEnabled() を確かめる（本番は利用者の承認のスイッチが無ければ動かない）", () => {
+  it("confirm-actions の全ての操作が、最初に candidateConfirmEnabled() を確かめる（登録案を画面で読めない環境・PROPOSAL_KILL では動かない）", () => {
     const s = readFileSync("src/app/(app)/lotteries/candidates/confirm-actions.ts", "utf8");
     const fns = s.split(/export async function /).slice(1);
     expect(fns.length).toBeGreaterThanOrEqual(3);
-    for (const f of fns) expect(f.split("\n").slice(0, 2).join("\n"), f.slice(0, 40)).toContain("if (!proposalConfirmEnabled())");
+    for (const f of fns) expect(f.split("\n").slice(0, 2).join("\n"), f.slice(0, 40)).toContain("if (!candidateConfirmEnabled())");
   });
 });

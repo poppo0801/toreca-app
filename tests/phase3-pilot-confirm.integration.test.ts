@@ -62,9 +62,9 @@ describe.skipIf(!dbTestsEnabled)("Phase 3 PILOT_READINESS: 人が確定する登
     expect(proposalConfirmEnabled({ PROPOSAL_CONFIRM: "on", TOREMANE_ENV: "local", NEXT_PUBLIC_SUPABASE_URL: "http://127.0.0.1:55321" })).toBe(true);
   });
 
-  it("① 未照合・古い版・登録済みの候補は確定できない", async () => {
+  it("① 未照合は確認を求める・古い版・登録済みの候補は確定できない", async () => {
     const p1 = await mkProposal({ relation: "unknown", targetId: null, action: "ask_human", verified: false, pending: "load_failed", candidates: [] });
-    expect((await checkConfirmable(u1, hid, p1.row, 1)).check.blockers.join()).toContain("未照合");
+    expect((await checkConfirmable(u1, hid, p1.row, 1)).check.needsAck.join()).toContain("照合がまだ終わっていません");
     const p2 = await mkProposal({ relation: "independent", targetId: null, action: "create_new", verified: true, candidates: [], at: new Date().toISOString() });
     expect((await checkConfirmable(u1, hid, p2.row, 2)).check.blockers.join()).toContain("新しい版");
     await admin.from("collection_candidates").update({ status: "auto_registered" }).eq("id", p2.cand);

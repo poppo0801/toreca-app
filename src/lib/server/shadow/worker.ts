@@ -11,6 +11,7 @@
 import { evidenceFromLastGood } from "@/lib/collector/evidence";
 import { jobEvidenceRelation, jobHashDiff, shadowJobHash } from "@/lib/collector/shadow-hash";
 import { prioritizeShadowQueue } from "./priority";
+import { loadDecisionEngine } from "@/lib/server/decision-engine";
 import { buildJudgmentInput } from "@/lib/judgment/build-input";
 import type { JudgmentModel } from "@/lib/judgment/model";
 import type { ShadowConfig } from "@/lib/judgment/shadow/config";
@@ -104,6 +105,8 @@ export interface ShadowWorkerResult {
   byReason: Record<string, number>;
   /** NEW_AI_LAUNCH: 実行の最初の見直しで反映した候補の数 */
   autoSwept?: number;
+  /** 2026-12: 待ち行列の修復で待ちに戻した候補の数 */
+  repaired?: number;
   /** 2026-12: 実行の最初の一次判定の結果（件数） */
   triaged?: Record<string, number>;
 }
@@ -225,6 +228,42 @@ export async function householdLeftJpy(db: Db, householdId: string, st: ShadowSe
   return { ok: true, left, spentDay };
 }
 
+/** 取り残しの修復1回で調べる候補の上限 */
+export const REPAIR_LIMIT = 60;
+/** 候補がまた確認待ちになったら、待ちに戻してよい「閉じた理由」（判断をせずに閉じたもの） */
+const REPAIRABLE_SKIPS: ReadonlySet<string> = new Set(["bulk_reset", "not_public", "not_pending"]);
+/**
+ * 待ち行列の修復（2026-12。AIなし・費用0）。確認待ちの候補なのに、いまの証拠のジョブが無い・判断せずに閉じられているものを待ちに戻す。
+ * 待ち行列は同じ証拠を二度入れないため、一括整理で閉じたジョブ・以前は公開告知と認めず閉じたジョブの候補は、再び収集されても永久に判定されなかった。
+ */
+export async function repairQueue(db: Db, now: Date): Promise<number> {
+  let n = 0;
+  const hh = ((await table(db, "shadow_settings").select("household_id").eq("enabled", true).limit(5)).data ?? []) as { household_id: string }[];
+  for (const { household_id: hid } of hh) {
+    if ((await loadDecisionEngine(db, hid).catch(() => null))?.engine !== "new") continue;
+    const cs = ((await table(db, "collection_candidates").select("id,last_good,draft").eq("household_id", hid).eq("status", "pending").order("fetched_at", { ascending: false }).limit(REPAIR_LIMIT)).data ?? []) as { id: string; last_good: unknown; draft: unknown }[];
+    if (!cs.length) continue;
+    const js = ((await table(db, "shadow_jobs").select("id,candidate_id,evidence_hash,status,skip_reason").eq("household_id", hid).in("candidate_id", cs.map((c) => c.id)).limit(1000)).data ?? []) as { id: string; candidate_id: string; evidence_hash: string; status: string; skip_reason: string | null }[];
+    for (const c of cs) {
+      const ev = evidenceFromLastGood(c.last_good);
+      const hash = shadowJobHash(ev);
+      if (!ev || !hash) continue;
+      const mine = js.filter((j) => j.candidate_id === c.id && jobEvidenceRelation(j.evidence_hash, ev) === "same");
+      if (!mine.length) {
+        const r = await rpc(db)("shadow_enqueue", { p_household: hid, p_candidate: c.id, p_hash: hash });
+        if (!r.error && r.data === true) n++;
+        continue;
+      }
+      if (mine.some((j) => j.status === "queued" || j.status === "leased" || j.status === "done" || j.status === "failed")) continue;
+      const back = mine.find((j) => j.status === "skipped" && REPAIRABLE_SKIPS.has(j.skip_reason ?? "") && (j.skip_reason !== "not_public" || ev.via === "list_card")); // 公開の告知と認められない証拠は、戻しても同じ理由で閉じるので戻さない
+      if (!back) continue;
+      const u = await table(db, "shadow_jobs").update({ status: "queued", skip_reason: null, last_error: null, attempts: 0, locked_by: null, lease_until: null, next_run_at: now.toISOString(), updated_at: now.toISOString() }).eq("id", back.id).eq("status", "skipped").select("id");
+      if (!u.error && (u.data ?? []).length) n++;
+    }
+  }
+  return n;
+}
+
 /** 1回の実行で一次判定する候補の上限と、使う時間の上限（1件 ¥0.1〜0.5・数秒。流入 1日50〜70件 を、実行ごとの少数の判定で上回る） */
 export const TRIAGE_PER_RUN = 12;
 export const TRIAGE_CONCURRENCY = 4;
@@ -307,6 +346,7 @@ export async function runShadowWorker(deps: ShadowWorkerDeps): Promise<ShadowWor
   const jobTimeout = deps.perJobTimeoutMs ?? 45_000;
 
   // NEW_AI_LAUNCH: 判断・照合が済んでいて未反映の候補を反映する（AIなし。ロックが取れない・無効なら何もしない）
+  if (deps.proposalJob) res.repaired = await repairQueue(db, now()).catch(() => 0);
   if (deps.autoApply) res.autoSwept = await deps.autoApply.sweep(workerId).catch(() => 0);
   // 2026-12: 一次判定（元投稿だけを読む安価な判断）を、待ちの候補にまとめて先に行う。対象外はここで除外し、締切（優先順位）と調査の深さを決める
   if (deps.triageJob && deps.proposalJob) res.triaged = await triagePass(db, deps.triageJob, workerId, now, () => budgetMs - (now().getTime() - t0)).catch(() => ({ error: 1 }));
@@ -371,7 +411,7 @@ export async function runShadowWorker(deps: ShadowWorkerDeps): Promise<ShadowWor
         await finish(j, "skipped", "stale_material");
         continue;
       }
-      const prep = prepareShadowEvidence(stored);
+      const prep = prepareShadowEvidence(stored, { allowListCard: !!deps.proposalJob });
       if (!prep.ok) {
         await finish(j, "skipped", prep.reason);
         continue;
@@ -507,8 +547,9 @@ export async function runShadowWorker(deps: ShadowWorkerDeps): Promise<ShadowWor
           return { ...res, stoppedBy: "provider_error", notAllowedReason: pr.fatal };
         }
         // NEW_AI_LAUNCH: 新方式の自動の確定（判断の主体が新方式・自動登録 ON のときだけ。auto-apply.ts）。世帯の排他（同じロック）を取り直してから行い、別の候補の同時の登録を直列にする
-        if (deps.autoApply && pr.status !== "error") {
-          const lk = await rpc(db)("shadow_budget_lock", { p_household: j.household_id, p_worker: workerId, p_seconds: 120 }).then((x) => x, () => ({ data: false, error: true }));
+        // 続きの調査が残る（partial）ときは、次の実行の見直し（sweep）で、済んだ機会だけを反映する
+        if (deps.autoApply && pr.status === "accepted") {
+          const lk = await rpc(db)("shadow_budget_lock", { p_household: j.household_id, p_worker: workerId, p_seconds: 220 }).then((x) => x, () => ({ data: false, error: true }));
           if (!lk.error && lk.data === true) {
             const ar = await deps.autoApply.candidate(j.household_id, j.candidate_id).catch(() => null);
             if (ar) bump(res.byReason, `auto_${ar}`.slice(0, 40));
