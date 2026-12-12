@@ -241,3 +241,32 @@ describe("Stage 7H: 抽選候補ページ", () => {
     expect(q("candidates-count")!.textContent).toBe("0件");
   });
 });
+
+describe("利用者向け抽選候補でAI判定待ちを隠す", () => {
+  const openWithWorking = () => {
+    const base = three()[0];
+    const o = { key: "open", proposalId: "open", version: 1, state: "open" as const, chain: "表示する店舗", store: "", stores: [], products: ["表示する商品"], productIds: [], input: null, flags: {}, summary: null, modePending: false, rows: [], reason: null, lotteryId: null };
+    return { ...base, id: "mixed", opportunities: [{ ...o, key: "working", proposalId: "working", state: "working" as const, chain: "表示しない途中の店舗", products: ["表示しない途中の商品"] }, o] };
+  };
+  it("待ちだけのカードと混在カードの待ち明細を隠し、件数・詳細に含めない", async () => {
+    const mixed = openWithWorking();
+    const waiting = { ...three()[1], id: "wait", draft: null };
+    const manual = { ...three()[2], id: "manual", draft: null, triage: "manual", manual_state: "open" };
+    mount([waiting, mixed, manual]);
+    expect(q("candidates-count")?.textContent).toBe("2件");
+    expect(qa("candidate-card")).toHaveLength(2);
+    expect(host.textContent).toContain("表示する商品");
+    expect(host.textContent).not.toContain("AI判定待ち");
+    expect(host.textContent).not.toContain("表示しない途中の商品");
+    await click(qa("candidate-open").find((el) => el.textContent?.includes("表示する店舗")) ?? null);
+    expect(q("candidate-detail")?.textContent).toContain("表示する商品");
+    expect(q("candidate-detail")?.textContent).not.toContain("表示しない途中の商品");
+  });
+  it("管理用の評価スコープでは判定待ちを残す", () => {
+    const waiting = { ...three()[1], id: "wait", draft: null };
+    act(() => root.render(createElement(CandidatesView, { candidates: [waiting, openWithWorking()], evalScope: true })));
+    expect(q("candidates-count")?.textContent).toBe("2件");
+    expect(host.textContent).toContain("AI判定待ち");
+    expect(host.textContent).toContain("表示しない途中の商品");
+  });
+});
