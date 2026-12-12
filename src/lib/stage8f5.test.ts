@@ -10,7 +10,13 @@ import type { AppData, LotteryGroup } from "@/types/domain";
 const NOW = new Date("2026-11-03T03:00:00Z");
 const mk = (): { data: AppData; ids: string[] } => {
   const data = createMockData(NOW);
-  return { data, ids: data.lotteries.filter((l) => l.chainId === "c1").map((l) => l.id) };
+  const same = data.lotteries.filter((l) => l.chainId === "c1");
+  const base = { ...same[0] };
+  for (let i = 0; i < same.length; i++) {
+    const l = same[i];
+    data.lotteries[data.lotteries.indexOf(l)] = { ...base, id: l.id, storeId: i === 0 ? base.storeId : `fixture-store-${i}` };
+  }
+  return { data, ids: same.map((l) => l.id) };
 };
 const withGroup = (data: AppData, ids: string[], g: Partial<LotteryGroup> = {}): AppData => ({
   ...data,
@@ -30,17 +36,16 @@ describe("グループ化しても、店舗別の抽選・応募・期限は変�
     }
     expect(grouped.applications).toEqual(data.applications); // 応募の記録は触れない
   });
-  it("親カードの集計は子を変更しない。店舗ごとに締切が違っても、各子の締切は各子のまま（グループ単位に統合しない）。範囲と『店舗により異なる』を示す", () => {
+  it("店舗ごとに締切が違う既存グループは、個別カードで元の締切を表示する", () => {
     const { data, ids } = mk();
     let g = withGroup(data, ids.slice(0, 2));
     g = { ...g, lotteries: g.lotteries.map((l) => (l.id === ids[1] ? { ...l, applyDeadline: { precision: "date_only" as const, date: "2099-12-31" } } : l)) };
     const snapshot = JSON.stringify(g.lotteries);
-    const row = buildListRows(g.lotteries, g).find((r) => r.kind === "group") as GroupRow;
-    const s = summarizeGroup(row, g, g.profiles[0].id);
-    expect(s.periodVaries).toBe(true);
+    const rows = buildListRows(g.lotteries, g);
+    expect(rows.every((r) => r.kind === "single")).toBe(true);
     expect(JSON.stringify(g.lotteries)).toBe(snapshot);
-    expect(row.members.find((l) => l.id === ids[1])!.applyDeadline).toEqual({ precision: "date_only", date: "2099-12-31" });
-    expect(row.members.find((l) => l.id === ids[0])!.applyDeadline).toEqual(data.lotteries.find((l) => l.id === ids[0])!.applyDeadline);
+    expect(rows.find((r) => r.kind === "single" && r.key === ids[1])).toMatchObject({ lottery: { applyDeadline: { precision: "date_only", date: "2099-12-31" } } });
+    expect(rows.find((r) => r.kind === "single" && r.key === ids[0])).toMatchObject({ lottery: { applyDeadline: data.lotteries.find((l) => l.id === ids[0])!.applyDeadline } });
   });
   it("応募済みと未応募が混在しても、応募済み店舗数はプロフィールごとの子の応募から数える（親は状態を持たない）", () => {
     const { data, ids } = mk();

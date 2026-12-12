@@ -2,6 +2,9 @@
 
 import { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useTabSwipe } from "@/components/use-tab-swipe";
+import { adjacentTab } from "@/lib/tab-swipe";
 import { loadIncompleteAction } from "@/app/(app)/market-memo/master-actions";
 import { MarketDailyView } from "@/components/market-daily-view";
 import { MarketMemoView } from "@/components/market-memo-view";
@@ -10,6 +13,17 @@ import { PageHeading } from "@/components/page-heading";
 import { ZukanView } from "@/components/zukan-view";
 import { IS_SUPABASE_MODE } from "@/lib/data-source";
 import { marketSortHeading, type MarketSort } from "@/lib/zukan/zukan";
+
+const MARKET_PAGES = ["/market-memo/daily", "/market-memo", "/market-memo/history"] as const;
+type MarketPath = (typeof MARKET_PAGES)[number];
+
+function useMarketPageSwipe(current: MarketPath) {
+  const router = useRouter();
+  useTabSwipe(IS_SUPABASE_MODE, (dir) => {
+    const next = adjacentTab(MARKET_PAGES, current, dir);
+    if (next) router.push(next);
+  });
+}
 
 /** 151図鑑・相場調査メモのページ本体。保存先のあるモード（Supabase）でだけ使える */
 /** 日別の調査結果（151図鑑・相場調査メモの記録を統合）への入口。両方の画面の見出しの右側に、コンパクトに置く */
@@ -43,6 +57,7 @@ function IncompleteLink() {
 
 /** 調査履歴（2026-12）: 系列・店舗を起点に、151図鑑・相場調査メモの調査記録を確認・更新する */
 export function MarketHistoryPage() {
+  useMarketPageSwipe("/market-memo/history");
   return (
     <>
       <div className="mb-1 flex items-center justify-between gap-2">
@@ -57,6 +72,7 @@ export function MarketHistoryPage() {
 }
 
 export function MarketDailyPage() {
+  useMarketPageSwipe("/market-memo/daily");
   return IS_SUPABASE_MODE ? <MarketDailyView /> : NEEDS_LOGIN;
 }
 
@@ -87,6 +103,7 @@ export function ZukanPage() {
 }
 
 export function MarketMemoPage() {
+  useMarketPageSwipe("/market-memo");
   const [sort, setSort] = useState<MarketSort>("new");
   return (
     <>

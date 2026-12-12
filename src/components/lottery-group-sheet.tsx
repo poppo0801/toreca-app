@@ -4,7 +4,7 @@ import { useMemo, useState } from "react";
 import { useApp } from "@/components/app-provider";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetBody, SheetClose, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
-import { groupBasis, lotteryLabel, suggestGroupMates } from "@/lib/lottery-group";
+import { canGroupLotteries, groupBasis, lotteryLabel } from "@/lib/lottery-group";
 import type { Lottery, LotteryGroup } from "@/types/domain";
 
 /** 解除の理由（Stage 8F）。AIがまとめたグループを外す・解除するときに選ぶ。記録され、同じ組を自動でまとめ直さないために使われる */
@@ -33,8 +33,8 @@ function aiReason(group: LotteryGroup): { rationale: string; common: string[]; m
 
 /**
  * 抽選グループの管理（Stage 8U-2。抽選詳細の「その他の操作」と、親カードの「グループを管理」から開く）。
- *  - グループに入っていない抽選: 同じ系列の他の抽選を選んで、新しいグループにまとめる（同じ企画の可能性があるものを「同じ企画の可能性」と示す。自動では選ばない）。
- *  - グループに入っている抽選: 所属一覧・店舗別に外す・グループ全体を解除・同じ系列の抽選を追加（別のグループの抽選は移す。誤ったグループ化の修正）。
+ *  - グループに入っていない抽選: 応募期間と抽選条件が一致する別店舗の抽選を選んで、新しいグループにまとめる。
+ *  - グループに入っている抽選: 所属一覧・店舗別に外す・グループ全体を解除・条件が一致する別店舗の抽選を追加（別のグループの抽選は移す。誤ったグループ化の修正）。
  * 抽選ID・応募・当選の記録は変わらない。操作の履歴は残る（lottery_group_events）。AIがまとめたグループ（出所: ai）は、理由の表示と、解除の理由の記録（Stage 8F）がある。
  */
 export function LotteryGroupSheet({ anchor, onClose }: { anchor: Lottery; onClose: () => void }) {
@@ -45,9 +45,8 @@ export function LotteryGroupSheet({ anchor, onClose }: { anchor: Lottery; onClos
   const gid = live.groupId ?? openedGroupId;
   const group = gid ? data.lotteryGroups?.find((g) => g.id === gid) : undefined;
   const members = useMemo(() => (group ? data.lotteries.filter((l) => l.groupId === group.id) : []), [data.lotteries, group]);
-  const sameChain = useMemo(() => data.lotteries.filter((l) => l.chainId === live.chainId && l.id !== live.id && (!group || l.groupId !== group.id)), [data.lotteries, live.chainId, live.id, group?.id]);
-  const mates = useMemo(() => new Set(suggestGroupMates(live, sameChain).map((l) => l.id)), [live, sameChain]);
-  const ordered = useMemo(() => [...sameChain].sort((a, b) => Number(mates.has(b.id)) - Number(mates.has(a.id))), [sameChain, mates]);
+  const groupBase = members.length ? members : [live];
+  const ordered = data.lotteries.filter((l) => !groupBase.some((m) => m.id === l.id) && canGroupLotteries([...groupBase, l]));
   const [picked, setPicked] = useState<string[]>([]);
   const [confirmDissolve, setConfirmDissolve] = useState(false);
   /** 理由の選択待ちのメンバー（AIがまとめたグループから外すとき）と、全体を解除するときの理由 */
@@ -72,9 +71,10 @@ export function LotteryGroupSheet({ anchor, onClose }: { anchor: Lottery; onClos
     after?.();
   };
   const addOrCreate = () => {
-    // グループ化の根拠（共通の項目・異なる項目）を記録する。店舗ごとのURL・条件の違いは許容する（手動・AIのどちらでも、あとから確認できる）
+    // 最後の確認から他の端末で変更された場合も、送信前に表示条件を再確認する。
     const chosen = data.lotteries.filter((l) => picked.includes(l.id));
-    const basis = groupBasis([live, ...chosen]) as unknown as Record<string, unknown>;
+    if (chosen.length !== picked.length || !canGroupLotteries([...groupBase, ...chosen])) return setError("応募期間や条件が一致する別店舗の抽選だけをまとめられます。");
+    const basis = groupBasis([...groupBase, ...chosen]) as unknown as Record<string, unknown>;
     return run(() => (group ? actions.groupLotteries(picked, { groupId: group.id, basis }) : actions.groupLotteries([live.id, ...picked], { basis })));
   };
 
@@ -142,9 +142,9 @@ export function LotteryGroupSheet({ anchor, onClose }: { anchor: Lottery; onClos
             </section>
           )}
           <section aria-label="追加" data-testid="group-add">
-            <p className="text-[13px] font-medium">{group ? "同じ系列の抽選を追加" : "一緒にまとめる抽選（同じ系列）"}</p>
+            <p className="text-[13px] font-medium">{group ? "条件が一致する別店舗の抽選を追加" : "一緒にまとめる抽選（応募期間・条件が一致）"}</p>
             {ordered.length === 0 ? (
-              <p className="mt-1 text-xs text-muted-foreground">同じ系列のほかの抽選がありません。</p>
+              <p className="mt-1 text-xs text-muted-foreground">応募期間や条件が一致する別店舗の抽選はありません。</p>
             ) : (
               <ul className="mt-1 max-h-56 space-y-0.5 overflow-y-auto">
                 {ordered.map((l) => (
@@ -152,7 +152,7 @@ export function LotteryGroupSheet({ anchor, onClose }: { anchor: Lottery; onClos
                     <label className="flex min-h-11 items-center gap-2 text-xs">
                       <input type="checkbox" className="size-4" checked={picked.includes(l.id)} onChange={(e) => setPicked((p) => (e.target.checked ? [...p, l.id] : p.filter((x) => x !== l.id)))} data-testid="group-pick" />
                       <span className="min-w-0 flex-1 truncate">{label(l)}</span>
-                      {mates.has(l.id) && <span className="shrink-0 rounded border border-info px-1 text-[10px] text-info">条件が同じ</span>}
+                      <span className="shrink-0 rounded border border-info px-1 text-[10px] text-info">条件が同じ</span>
                       {l.groupId && l.groupId !== group?.id && <span className="shrink-0 text-[10px] text-warn">別グループから移す</span>}
                     </label>
                   </li>

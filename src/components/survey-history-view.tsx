@@ -136,27 +136,35 @@ function HistoryDetail({ row, profileId, today, onClose, onChanged }: { row: His
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
-  const l = row.latest;
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const latest = row.latest;
+  const l = row.records.find((r) => selectedId === `${r.source}:${r.id}`) ?? latest;
+  const historical = l.id !== latest.id || l.source !== latest.source;
   const ref = [{ source: l.source, id: l.id }];
   const run = async (key: string, f: () => Promise<{ ok: true } | { ok: false; error: string }>, msg: string) => {
     if (busy) return;
     setBusy(key);
     setError(null);
     setDone(null);
-    const r = await f();
-    if (!r.ok) {
+    try {
+      const r = await f();
+      if (!r.ok) return setError(r.error);
+      await onChanged();
+      setDone(msg);
+      if (key === "price") {
+        setPrice("");
+        setSelectedId(null);
+      }
+    } catch {
+      setError("保存結果を確認できませんでした。再度操作する前に記録をご確認ください。");
+    } finally {
       setBusy(null);
-      return setError(r.error);
     }
-    await onChanged();
-    setBusy(null);
-    setDone(msg);
-    if (key === "price") setPrice("");
   };
-  /** 新しい価格を記録（同じカード・系列・店舗・状態ランクで、今日の調査として追加。前の記録はそのまま残る） */
-  const addPrice = async () => {
-    const amount = parseAmount(price);
-    if (amount === null || amount === "invalid") return setError("価格は0以上の整数で入力してください");
+  /** 今日の価格として追記し、元の記録は残す。採用した行の系列・店舗・カード・状態を使う。 */
+  const addPrice = async (useSelectedPrice = false) => {
+    const amount = useSelectedPrice ? l.priceYen : parseAmount(price);
+    if (amount === null || amount === "invalid" || amount > 100_000_000) return setError("価格は0〜1億円の整数で入力してください");
     const input = { storeName: l.storeName, chainName: l.chainName, surveyedOn: today, condition: l.condition as never, priceYen: amount, note: "" };
     await run(
       "price",
@@ -210,19 +218,21 @@ function HistoryDetail({ row, profileId, today, onClose, onChanged }: { row: His
 
           {/* 店頭での更新: 価格が変わらなければワンタップで「変更なし」の再調査を記録。変わっていれば新しい価格を入れる */}
           <section aria-label="この店の価格を更新" className="space-y-2 rounded-lg border p-2.5" data-testid="history-update">
-            <Button className="h-12 w-full text-sm" disabled={!!busy} onClick={() => void run("same", () => recordEventAction(profileId, ref, "confirmed"), "価格の変更なしで再調査を記録しました")} data-testid="history-same">
+            {historical && <p className="text-xs text-muted-foreground">選択した過去の価格: {l.surveyedOn} ・ {yen(l.priceYen)}</p>}
+            <Button className="h-12 w-full text-sm" disabled={!!busy} onClick={() => void (historical ? addPrice(true) : run("same", () => recordEventAction(profileId, ref, "confirmed"), "価格の変更なしで再調査を記録しました"))} data-testid="history-same">
               {busy === "same" && <Loader2 className="size-4 animate-spin" aria-hidden="true" />}
-              {row.soldOut ? "販売中・価格の変更なし（販売中に戻す）" : "価格の変更なし（本日も確認）"}
+              現在価格で更新
+              {!historical && row.soldOut && <span className="text-xs font-normal">（販売中に戻す）</span>}
             </Button>
             <div className="flex gap-2">
               <input value={price} onChange={(e) => setPrice(e.target.value)} inputMode="numeric" placeholder="新しい価格（円）" aria-label="新しい価格（円）" className="h-12 min-w-0 flex-1 rounded-md border bg-input px-2.5 text-sm" data-testid="history-new-price" />
               <Button variant="outline" className="h-12 shrink-0 px-3 text-sm" disabled={!!busy || !price.trim()} onClick={() => void addPrice()} data-testid="history-save-price">
                 {busy === "price" && <Loader2 className="size-4 animate-spin" aria-hidden="true" />}
-                価格を記録
+                新価格で更新
               </Button>
             </div>
             <div className="flex items-center justify-between gap-2">
-              <Button variant="outline" size="sm" className="min-h-10" disabled={!!busy || row.soldOut} onClick={() => void run("sold", () => recordEventAction(profileId, ref, "sold_out"), "完売を記録しました")} data-testid="history-soldout">
+              <Button variant="outline" size="sm" className="min-h-10" disabled={!!busy || historical || row.soldOut} onClick={() => void run("sold", () => recordEventAction(profileId, ref, "sold_out"), "完売を記録しました")} data-testid="history-soldout">
                 完売
               </Button>
               <Link href={editHref} className="inline-flex min-h-10 items-center text-xs text-info underline" data-testid="history-edit-link">
@@ -242,20 +252,31 @@ function HistoryDetail({ row, profileId, today, onClose, onChanged }: { row: His
           </section>
 
           <section aria-label="価格の推移" data-testid="history-records">
-            <h4 className="mb-1 text-xs font-bold">価格の推移（{row.records.length}件）</h4>
+            <h4 className="text-xs font-bold">価格の推移（{row.records.length}件）</h4>
+            <p className="mb-1 text-[11px] text-muted-foreground">日付をタップすると、その記録を使えます。</p>
             <ul className="space-y-0.5 text-xs">
-              {row.records.map((r: DailyRecord, i) => (
-                <li key={`${r.source}:${r.id}`} className={cn("flex justify-between gap-2", i === 0 && "font-bold")}>
-                  <span className="tabular-nums">
-                    {r.surveyedOn}
-                    {r.lastConfirmedOn && r.lastConfirmedOn !== r.surveyedOn ? `（確認 ${r.lastConfirmedOn}）` : ""}
-                  </span>
-                  <span className="tabular-nums">
-                    {yen(r.priceYen)}
-                    {r.soldOut ? "（完売）" : ""}
-                  </span>
-                </li>
-              ))}
+              {row.records.map((r: DailyRecord) => {
+                const id = `${r.source}:${r.id}`;
+                const selected = r.id === l.id && r.source === l.source;
+                return (
+                  <li key={id}>
+                    <button type="button" disabled={!!busy} aria-pressed={selected} onClick={() => {
+                      setSelectedId(id);
+                      setError(null);
+                      setDone(null);
+                    }} className={cn("flex min-h-9 w-full items-center justify-between gap-2 rounded px-2 text-left", selected ? "bg-muted font-bold" : "hover:bg-muted/60")} data-testid="history-record-select">
+                      <span className="tabular-nums">
+                        {r.surveyedOn}
+                        {r.lastConfirmedOn && r.lastConfirmedOn !== r.surveyedOn ? `（確認 ${r.lastConfirmedOn}）` : ""}
+                      </span>
+                      <span className="tabular-nums">
+                        {yen(r.priceYen)}
+                        {r.soldOut ? "（完売）" : ""}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
             </ul>
           </section>
         </SheetBody>

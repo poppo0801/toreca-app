@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { parseXPosts } from "@/lib/collector/x-posts";
 import { judgeXPost, emptyFunnel, funnelLine } from "@/lib/collector/x-relevance";
 import { classifyStage } from "@/lib/collector/stage";
@@ -162,9 +162,16 @@ describe("Stage 6B: 取得済みのX投稿情報を保持して再利用する",
   const snap = { id: "100", username: "pokecayoyaku", createdAt: "2026-11-05T01:00:00Z", text: "本文", images: ["https://pbs.twimg.com/a.jpg"], links: [], fetchedAt: "2026-11-05T02:00:00Z" };
   const base = { kind: "x_oembed" as const, url: "https://x.com/pokecayoyaku/status/100", sourceName: "再解析", reason: "manual_reanalyze" as const, changed: true };
   it("解析後の草稿（xpost）から投稿を復元し、再取得せず x_post として再解析できる", () => {
-    const q = rebuildQueued({ xpost: snap }, base);
-    expect(q.kind).toBe("x_post");
-    expect(q.post).toMatchObject({ id: "100", images: ["https://pbs.twimg.com/a.jpg"], username: "pokecayoyaku" });
+    // 保存期限を検証するため、CIの実行日ではなく固定した取得日付に対して評価する。
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(NOW);
+      const q = rebuildQueued({ xpost: snap }, base);
+      expect(q.kind).toBe("x_post");
+      expect(q.post).toMatchObject({ id: "100", images: ["https://pbs.twimg.com/a.jpg"], username: "pokecayoyaku" });
+    } finally {
+      vi.useRealTimers();
+    }
   });
   it("取得から30日を過ぎた保存情報は使わず、再取得（x_oembed）に戻す", () => {
     expect(storedPostOf({ xpost: snap }, new Date("2026-12-20T00:00:00Z"))).toBeNull();

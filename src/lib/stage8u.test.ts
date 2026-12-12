@@ -178,6 +178,11 @@ describe("Stage 8U-2: 抽選グループの表示ロジック", () => {
   const mk = (): { data: AppData; ids: string[] } => {
     const data = createMockData(NOW);
     const same = data.lotteries.filter((l) => l.chainId === "c1");
+    const base = { ...same[0] };
+    for (let i = 0; i < same.length; i++) {
+      const l = same[i];
+      data.lotteries[data.lotteries.indexOf(l)] = { ...base, id: l.id, storeId: i === 0 ? base.storeId : `fixture-store-${i}` };
+    }
     return { data, ids: same.map((l) => l.id) };
   };
   const withGroup = (data: AppData, ids: string[], g: Partial<LotteryGroup> = {}): AppData => ({
@@ -233,19 +238,17 @@ describe("Stage 8U-2: 抽選グループの表示ロジック", () => {
     const after = summarizeGroup(buildListRows(applied.lotteries, applied).find((r) => r.kind === "group") as GroupRow, applied, profile.id).appliedCount;
     expect(after).toBeGreaterThanOrEqual(before);
   });
-  it("複数商品は2つまで表示して「ほかN」に省略。店舗ごとに期間が違えば範囲を示し、店舗により異なることを明示する", () => {
+  it("複数商品は2つまで表示して「ほかN」に省略。店舗ごとに期間が違えば個別カードを表示する", () => {
     const { data, ids } = mk();
     const prods = data.products.slice(0, 4).map((p) => p.id);
     let g = withGroup(data, ids.slice(0, 2));
-    g = { ...g, lotteries: g.lotteries.map((l) => (l.id === ids[0] ? { ...l, items: prods.map((productId) => ({ productId, quantity: 1, unit: "box" as const })) } : l)) };
+    g = { ...g, lotteries: g.lotteries.map((l) => (ids.slice(0, 2).includes(l.id) ? { ...l, items: prods.map((productId) => ({ productId, quantity: 1, unit: "box" as const })) } : l)) };
     const row = buildListRows(g.lotteries, g).find((r) => r.kind === "group") as GroupRow;
     const s = summarizeGroup(row, g, g.profiles[0].id);
     expect(s.products.length).toBeGreaterThanOrEqual(3);
     expect(s.productsText).toMatch(/ほか\d+$/);
     g = { ...g, lotteries: g.lotteries.map((l) => (l.id === ids[1] ? { ...l, applyDeadline: { precision: "date_only" as const, date: "2099-12-31" } } : l)) };
-    const s2 = summarizeGroup(buildListRows(g.lotteries, g).find((r) => r.kind === "group") as GroupRow, g, g.profiles[0].id);
-    expect(s2.periodVaries).toBe(true);
-    expect(s2.periodText).toContain("12/31");
+    expect(buildListRows(g.lotteries, g).every((r) => r.kind === "single")).toBe(true);
   });
   it("手動グループ化の候補: 系列・商品・応募期間・発表日・応募方式が同じで、まだグループに入っていない抽選。別企画（商品・期間が違う）は候補にしない。根拠（共通・相違の項目）を記録できる", () => {
     const { data, ids } = mk();

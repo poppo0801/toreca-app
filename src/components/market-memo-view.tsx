@@ -14,7 +14,7 @@ import { useApp } from "@/components/app-provider";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { DexImage } from "@/components/dex-image";
 import { addPricesSequentially, jstToday, PriceForm, useStoreCandidates } from "@/components/price-form";
-import { PriceList, type PriceRow } from "@/components/price-list";
+import { PriceList, updatedQuoteInput, type PriceRow } from "@/components/price-list";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { activityOf, currentWithStatus, displayPrices, indexEvents } from "@/lib/zukan/freshness";
@@ -25,23 +25,6 @@ import { cn } from "@/lib/utils";
 
 const yen = (v: number) => `${v.toLocaleString("ja-JP")}円`;
 const cardLabel = (c: Pick<MarketCard, "setName" | "cardNumber" | "rarity">) => [c.setName, c.cardNumber, c.rarity].filter(Boolean).join(" ・ ");
-
-/** 左スワイプで価格追加（タッチ操作）。縦スクロールとは区別する。スワイプが使えない環境でもボタンから同じ操作ができる */
-function useSwipeLeft(onSwipe: () => void) {
-  const start = useRef<{ x: number; y: number } | null>(null);
-  return {
-    onTouchStart: (e: React.TouchEvent) => {
-      const t = e.touches[0];
-      start.current = { x: t.clientX, y: t.clientY };
-    },
-    onTouchEnd: (e: React.TouchEvent) => {
-      const s = start.current;
-      start.current = null;
-      const t = e.changedTouches[0];
-      if (s && t && s.x - t.clientX > 70 && Math.abs(t.clientY - s.y) < 30) onSwipe();
-    },
-  };
-}
 
 interface CardFields {
   name: string;
@@ -99,22 +82,46 @@ function AddCardSheet({ profileId, today, cand, known, onDone, onClose }: { prof
   const [c, setC] = useState<CardFields>(emptyCard);
   const [ambiguous, setAmbiguous] = useState<{ candidates: MarketCard[]; price: PriceInput } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [resolving, setResolving] = useState(false);
+  const resolvingRef = useRef(false);
+  // カード作成に成功し、価格保存にだけ失敗したとき。同じ入力で再試行する際にカードを再作成しない。
+  const pendingCard = useRef<{ id: string; key: string } | null>(null);
+  const cardKey = JSON.stringify(c);
+  const resolve = async (work: () => Promise<string | null>) => {
+    if (resolvingRef.current) return;
+    resolvingRef.current = true;
+    setResolving(true);
+    setError(null);
+    try {
+      setError(await work());
+    } catch {
+      setError("保存結果を確認できませんでした。再度登録する前に登録済みかご確認ください。");
+    } finally {
+      resolvingRef.current = false;
+      setResolving(false);
+    }
+  };
+
 
   const finish = async (cardId: string, price: PriceInput): Promise<string | null> => {
     const r = await addMarketPriceAction(profileId, cardId, price);
-    if (!r.ok) return r.error;
+    if (!r.ok) return pendingCard.current?.id === cardId ? `カードは登録済みですが、価格を保存できませんでした: ${r.error}` : r.error;
+    pendingCard.current = null;
     await onDone(cardId);
     return null;
   };
   const create = async (price: PriceInput, allowAmbiguous: boolean): Promise<string | null> => {
+    if (pendingCard.current?.key === cardKey) return finish(pendingCard.current.id, price);
     const r = await createMarketCardAction(profileId, { name: c.name, setName: c.setName, cardNumber: c.cardNumber, rarity: c.rarity, note: c.note }, allowAmbiguous);
     if (!r.ok) {
       if ("ambiguous" in r && r.ambiguous.length > 0) {
+        setError(null);
         setAmbiguous({ candidates: r.ambiguous, price });
         return null;
       }
       return r.error;
     }
+    if (!r.reused) pendingCard.current = { id: r.id, key: cardKey };
     return finish(r.id, price);
   };
 
@@ -139,16 +146,16 @@ function AddCardSheet({ profileId, today, cand, known, onDone, onClose }: { prof
                       <span className="block truncate font-bold">{k.name}</span>
                       <span className="block truncate text-muted-foreground">{cardLabel(k) || "識別情報なし"}</span>
                     </span>
-                    <Button size="sm" className="min-h-9 shrink-0" onClick={async () => setError(await finish(k.id, ambiguous.price))} data-testid="market-use-existing">
+                    <Button size="sm" className="min-h-9 shrink-0" disabled={resolving} onClick={() => void resolve(() => finish(k.id, ambiguous.price))} data-testid="market-use-existing">
                       このカードに追加
                     </Button>
                   </li>
                 ))}
               </ul>
-              <Button variant="outline" className="min-h-10 w-full" onClick={async () => setError(await create(ambiguous.price, true))} data-testid="market-force-new">
+              <Button variant="outline" className="min-h-10 w-full" disabled={resolving} onClick={() => void resolve(() => create(ambiguous.price, true))} data-testid="market-force-new">
                 別のカードとして登録
               </Button>
-              <Button variant="ghost" size="sm" onClick={() => setAmbiguous(null)}>
+              <Button variant="ghost" size="sm" disabled={resolving} onClick={() => setAmbiguous(null)}>
                 戻って修正
               </Button>
               {error && (
@@ -159,7 +166,7 @@ function AddCardSheet({ profileId, today, cand, known, onDone, onClose }: { prof
             </div>
           ) : (
             // 入力順: カード名 → 系列 → 店舗 → 調査日 → 価格 → 状態 → 任意（セット・番号・レア・補足・備考）
-            <PriceForm {...cand} today={today} top={<CardNameField v={c} onChange={setC} />} optional={<CardDetailFields v={c} onChange={setC} known={known} />} onCancel={onClose} onSubmit={(price) => create(price, false)} />
+            <PriceForm {...cand} today={today} top={<CardNameField v={c} onChange={setC} />} optional={<CardDetailFields v={c} onChange={setC} known={known} />} submitLabel="登録する" onCancel={onClose} onSubmit={(price) => create(price, false)} />
           )}
         </SheetBody>
       </SheetContent>
@@ -285,6 +292,12 @@ function CardSheet({ card, data, profileId, today, cand, reload, onClose, initia
             events={data.events}
             keyOf={(r) => `market:${r.id}`}
             onBuy={setBuy}
+            onNewPrice={async (r, amount) => {
+              const res = await addMarketPriceAction(profileId, card.id, updatedQuoteInput(r, today, amount));
+              if (!res.ok) return res.error;
+              await reload();
+              return null;
+            }}
             onEdit={(r) => {
               setEditInfo({ name: card.name, setName: card.setName, cardNumber: card.cardNumber, rarity: card.rarity, note: card.note });
               setPricing({ rec: r });
@@ -342,11 +355,11 @@ function CardSheet({ card, data, profileId, today, cand, reload, onClose, initia
         <ConfirmDialog
           testId="buy"
           title="この価格で購入しますか？"
-          description={`${buy.storeName}で${yen(buy.priceYen)}（状態${buy.condition}）。購入済みとして記録し、購入記録（シングルカード）・収支にも反映します（同じ日の購入は合算）。カードと価格の履歴は残ります。`}
+          description={`${buy.storeName}で${yen(buy.priceYen)}（状態${buy.condition}、購入日 ${buy.surveyedOn}）。購入済みとして記録し、購入記録（シングルカード）・収支にも反映します（同じ日の購入は合算）。カードと価格の履歴は残ります。`}
           confirmLabel="購入して記録"
           onClose={() => setBuy(null)}
           onConfirm={async () => {
-            const r = await buyMarketFromPriceAction(profileId, buy.id, today);
+            const r = await buyMarketFromPriceAction(profileId, buy.id);
             if (!r.ok) return r.error;
             await reload();
             return null;
@@ -362,14 +375,13 @@ function CardSheet({ card, data, profileId, today, cand, reload, onClose, initia
  *   [左] カード画像（ポケモンを特定できたときだけ）＋ カード名（太字）・番号（小さな枠。収録パック名は出さない）／ 系列 店舗名（長いときは省略）
  *   [中央] レアリティ（独立した列。小さめの文字・区切り線なし）
  *   [右] 状態ランク（四角いバッジ）＋ 最安価格（小さめ・右端揃え・折り返さない）
- * カード全体のタップで詳細を開く（詳細・編集・購入の操作は詳細から）。価格の追加は詳細から（および左スワイプ）。行に「＋」ボタンは置かない。カード番号・補足は詳細に表示する。
+ * カード全体のタップで詳細を開く（詳細・編集・購入の操作は詳細から）。価格の追加は詳細から。行に「＋」ボタンは置かない。カード番号・補足は詳細に表示する。
  */
-function CardRow({ card, top, count, purchased, onOpen, onAddPrice }: { card: MarketCard; top: ShownPrice | null; count: number; purchased: boolean; onOpen: () => void; onAddPrice: () => void }) {
-  const swipe = useSwipeLeft(onAddPrice);
+function CardRow({ card, top, count, purchased, onOpen }: { card: MarketCard; top: ShownPrice | null; count: number; purchased: boolean; onOpen: () => void }) {
   const dex = matchPokemonByCardName(card.name);
   const storeLabel = top ? `${top.chainName && !top.storeName.includes(top.chainName) ? top.chainName + " " : ""}${top.storeName}` : count > 0 ? "30日を超えた記録のみ" : "";
   return (
-    <li data-testid="market-card" {...swipe}>
+    <li data-testid="market-card">
       {/* 列は全行で固定幅: [カード名・店舗（伸縮）| レアリティ | 状態ランク | 価格]。店舗名が長くても右側の位置はずれない（横スクロールなし・店舗名は折り返して全文を出す） */}
       <button type="button" onClick={onOpen} className="grid w-full grid-cols-[minmax(0,1fr)_2.25rem_1.75rem_4.25rem] items-center gap-x-1.5 rounded-xl border bg-card py-1.5 pl-2 pr-2.5 text-left" aria-label={`${card.name}の詳細を開く`} data-testid="market-card-open">
         <span className="flex min-w-0 items-center gap-2" data-testid="market-card-summary" data-dex={dex?.no ?? ""}>
@@ -443,14 +455,17 @@ export function MarketMemoView({ onSortChange }: { onSortChange?: (m: MarketSort
   const [sort, setSort] = useState<MarketSort>("new");
   const [open, setOpen] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
-  const [quick, setQuick] = useState<string | null>(null);
 
   const reload = useCallback(async () => {
-    const r = await loadMarketAction(profileId);
-    if (r.ok) {
-      setData(r.data);
-      setError(null);
-    } else setError(r.error);
+    try {
+      const r = await loadMarketAction(profileId);
+      if (r.ok) {
+        setData(r.data);
+        setError(null);
+      } else setError(r.error);
+    } catch {
+      setError("最新の記録を読み込めませんでした。画面を再読み込みしてください。");
+    }
   }, [profileId]);
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- プロフィールの切り替えで読み込み直す
@@ -504,7 +519,7 @@ export function MarketMemoView({ onSortChange }: { onSortChange?: (m: MarketSort
     }, view.activity);
   }, [data, q, showBought, sort, today, view]);
   const hiddenBought = data ? data.cards.filter((c) => data.purchases.some((b) => b.cardId === c.id)).length : 0;
-  const card = data?.cards.find((c) => c.id === (open ?? quick));
+  const card = data?.cards.find((c) => c.id === open);
   if (error && !data)
     return (
       <p role="alert" className="text-sm text-danger">
@@ -544,7 +559,7 @@ export function MarketMemoView({ onSortChange }: { onSortChange?: (m: MarketSort
             <History className="size-4" aria-hidden="true" />
           </Link>
         </Button>
-        <Button className="size-11 shrink-0 p-0" onClick={() => setAdding(true)} aria-label="カードと価格を記録" data-testid="market-add">
+        <Button className="size-11 shrink-0 p-0" disabled={!data} onClick={() => setAdding(true)} aria-label="カードと価格を記録" data-testid="market-add">
           <Plus className="size-5" aria-hidden="true" />
         </Button>
       </div>
@@ -561,7 +576,7 @@ export function MarketMemoView({ onSortChange }: { onSortChange?: (m: MarketSort
       ) : (
         <ul className="space-y-1.5" aria-label="カード一覧" data-testid="market-list">
           {cards.map((c) => (
-            <CardRow key={c.id} card={c} top={view.top.get(c.id) ?? null} count={view.count.get(c.id) ?? 0} purchased={data.purchases.some((b) => b.cardId === c.id)} onOpen={() => setOpen(c.id)} onAddPrice={() => setQuick(c.id)} />
+            <CardRow key={c.id} card={c} top={view.top.get(c.id) ?? null} count={view.count.get(c.id) ?? 0} purchased={data.purchases.some((b) => b.cardId === c.id)} onOpen={() => setOpen(c.id)} />
           ))}
           {cards.length === 0 && (
             <li className={cn("rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground")}>{data.cards.length === 0 ? "まだカードがありません。右上の＋から、見つけたカードの価格を記録できます。" : "該当するカードがありません。"}</li>
@@ -585,40 +600,6 @@ export function MarketMemoView({ onSortChange }: { onSortChange?: (m: MarketSort
         setOpen(null);
         setEditId(null);
       }} initialEditId={editId ?? undefined} />}
-      {quick && card && data && (
-        // 一覧の「＋」・左スワイプ: 価格だけを素早く追加（保存したら元の一覧に戻る）
-        <Sheet open onOpenChange={(o) => !o && setQuick(null)}>
-          <SheetContent data-testid="market-quick-sheet" aria-describedby="market-quick-desc">
-            <div className="px-4 pb-2">
-              <SheetTitle>{card.name}の価格を記録</SheetTitle>
-              <SheetDescription id="market-quick-desc" className="sr-only">
-                店舗・状態・価格を記録します
-              </SheetDescription>
-            </div>
-            <SheetBody className="border-t pt-3">
-              <PriceForm
-                {...cand}
-                today={today}
-                onCancel={() => setQuick(null)}
-                onSubmitBatch={async (items) => {
-                  const res = await addPricesSequentially(items, (v) => addMarketPriceAction(profileId, card.id, v));
-                  await reload();
-                  if (res.error) return res.error;
-                  setQuick(null);
-                  return null;
-                }}
-                onSubmit={async (v) => {
-                  const r = await addMarketPriceAction(profileId, card.id, v);
-                  if (!r.ok) return r.error;
-                  setQuick(null);
-                  await reload();
-                  return null;
-                }}
-              />
-            </SheetBody>
-          </SheetContent>
-        </Sheet>
-      )}
     </div>
   );
 }

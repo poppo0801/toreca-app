@@ -11,7 +11,7 @@ import { DexImage } from "@/components/dex-image";
 import { useExpansionMasters } from "@/components/use-expansion-masters";
 import { CardIdentityFields } from "@/components/card-identity-fields";
 import { addPricesSequentially, jstToday, PriceForm, useStoreCandidates } from "@/components/price-form";
-import { PriceList, type PriceRow } from "@/components/price-list";
+import { PriceList, updatedQuoteInput, type PriceRow } from "@/components/price-list";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { cardKeyOf } from "@/lib/zukan/daily";
@@ -394,6 +394,15 @@ function PokemonSheet({ no, data, profileId, today, reload, onClose, status, rar
               events={data.events}
               keyOf={(r) => `zukan:${r.id}`}
               onBuy={setBuy}
+              onNewPrice={async (r, amount) => {
+                const rec = prices.find((x) => x.id === r.id);
+                if (!rec) return "対象の価格が見つかりません";
+                const { cardName, setName, cardNumber, rarity } = rec;
+                const res = await addZukanPriceAction(profileId, no, { cardName, setName, cardNumber, rarity }, updatedQuoteInput(r, today, amount));
+                if (!res.ok) return res.error;
+                await reload();
+                return null;
+              }}
               onEdit={(r) => {
                 const rec = prices.find((x) => x.id === r.id) ?? null;
                 if (rec) setInfo({ cardName: rec.cardName, setName: rec.setName, cardNumber: rec.cardNumber, rarity: rec.rarity });
@@ -452,11 +461,11 @@ function PokemonSheet({ no, data, profileId, today, reload, onClose, status, rar
         <ConfirmDialog
           testId="buy"
           title="この価格で購入しますか？"
-          description={`${buy.storeName}で${yen(buy.priceYen)}（状態${buy.condition}）。図鑑の収集カードとして登録し、購入記録（シングルカード）・収支にも反映します（同じ日の購入は合算）。価格調査の記録は残ります。`}
+          description={`${buy.storeName}で${yen(buy.priceYen)}（状態${buy.condition}、購入日 ${buy.surveyedOn}）。図鑑の収集カードとして登録し、購入記録（シングルカード）・収支にも反映します（同じ日の購入は合算）。価格調査の記録は残ります。`}
           confirmLabel="購入して登録"
           onClose={() => setBuy(null)}
           onConfirm={async () => {
-            const r = await buyZukanFromPriceAction(profileId, buy.id, today);
+            const r = await buyZukanFromPriceAction(profileId, buy.id);
             if (!r.ok) return r.error;
             await reload();
             return null;

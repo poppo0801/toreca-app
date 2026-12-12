@@ -108,6 +108,17 @@ afterEach(() => {
 });
 
 describe("151図鑑の画面", () => {
+  it("151図鑑の新価格更新は元カード・店舗・状態を維持し、本日分を追加する", async () => {
+    zdata = { cards: [], prices: [zp({ chainName: "系列X", cardNumber: "025/165", rarity: "AR" })] };
+    await mount(createElement(ZukanView));
+    await click(q("zukan-list")!.querySelector('[data-no="25"]')!);
+    await click(q("price-row"));
+    await click(q("price-new-open"));
+    await type(q("price-new-input") as HTMLInputElement, "850");
+    await click(q("price-new-save"));
+    expect(addPrice).toHaveBeenCalledWith(PID, 25, expect.objectContaining({ cardNumber: "025/165", rarity: "AR" }), expect.objectContaining({ surveyedOn: "2026-11-17", priceYen: 850, storeName: "A店", chainName: "系列X" }));
+  });
+
   it("151匹を番号順に表示。収集済みは背景色とチェックマーク。上部に 収集済み/151・達成率・未収集。絞り込みができる。展開で登録カード枚数・単品購入金額合計", async () => {
     zdata = { cards: [zc({ dexNo: 25, quantity: 2, acquireMethod: "single_purchase", purchaseAmountYen: 500 }), zc({ id: "c2", dexNo: 25, cardName: "ピカチュウV" }), zc({ id: "c3", dexNo: 6, cardName: "リザードン" })], prices: [] };
     await mount(createElement(ZukanView));
@@ -277,7 +288,7 @@ describe("151図鑑の画面", () => {
     expect(buyZ).not.toHaveBeenCalled(); // 確認の前は呼ばない
     await click(q("buy-ok"));
     expect(buyZ).toHaveBeenCalledTimes(1);
-    expect(buyZ).toHaveBeenCalledWith(PID, "r1", "2026-11-17");
+    expect(buyZ).toHaveBeenCalledWith(PID, "r1");
   });
 
   it("価格登録フォームの順序: カード名 → 系列 → 店舗 → 調査日 → 販売価格 → 状態ランク → 任意項目（セット・番号・レア・備考）。状態は A が初期選択、レアは AR が初期値", async () => {
@@ -301,19 +312,6 @@ describe("151図鑑の画面", () => {
 describe("相場調査メモの画面", () => {
   const mcard = (o: Record<string, unknown> = {}) => ({ id: "m1", profileId: PID, name: "リザードンex", setName: "スカーレットex", cardNumber: "006/078", rarity: "SR", note: "", createdAt: "2026-11-01T00:00:00Z", ...o }) as MarketData["cards"][number];
   const mprice = (o: Record<string, unknown> = {}) => ({ id: "mp1", profileId: PID, cardId: "m1", storeName: "A店", chainName: "", surveyedOn: "2026-11-10", condition: "A", priceYen: 1000, note: "", createdAt: "2026-11-10T00:00:00Z", ...o }) as MarketData["prices"][number];
-
-  /** 左スワイプ（タッチ）。一覧の価格追加の操作 */
-  const swipeLeft = async (el: Element) => {
-    const touch = (type: string, x: number, y: number) => {
-      const e = new Event(type, { bubbles: true }) as Event & { touches: unknown[]; changedTouches: unknown[] };
-      e.touches = type === "touchend" ? [] : [{ clientX: x, clientY: y }];
-      e.changedTouches = [{ clientX: x, clientY: y }];
-      return e;
-    };
-    await act(async () => void el.dispatchEvent(touch("touchstart", 300, 100)));
-    await act(async () => void el.dispatchEvent(touch("touchend", 180, 105)));
-    await flush();
-  };
 
   it("カード一覧: 各行に「＋」は無く、行全体のタップで詳細が開く。購入済みのカードは既定で非表示（ボタンで切替）。検索できる。並び替えボタンがある", async () => {
     mdata = { cards: [mcard(), mcard({ id: "m2", name: "ピカチュウ", setName: "151", cardNumber: "025/165" }), mcard({ id: "m3", name: "買った札", setName: "x", cardNumber: "1" })], prices: [mprice(), mprice({ id: "mp2", cardId: "m1", storeName: "B店", priceYen: 800 }), mprice({ id: "mp3", cardId: "m3" })], purchases: [{ id: "b1", cardId: "m3", priceId: "mp3", purchasedOn: "2026-11-11", storeName: "A店", priceYen: 1000, condition: "A" }] };
@@ -417,7 +415,8 @@ describe("相場調査メモの画面", () => {
   it("状態違いの価格を同じ系列・店舗・調査日でまとめて登録できる。同じ状態の重複・入力不足は保存前に止める", async () => {
     mdata = { cards: [mcard()], prices: [], purchases: [] };
     await mount(createElement(MarketMemoView));
-    await swipeLeft(q("market-card")!);
+    await click(q("market-card-open"));
+    await click(q("market-price-add"));
     await fillPrice("系列B", "B店", "1200"); // 状態は A が初期選択
     await click(q("price-extra-add"));
     const row = q("price-extra-row")!;
@@ -433,7 +432,7 @@ describe("相場調査メモの画面", () => {
     ]);
     // 重複する状態
     addMPrice.mockClear();
-    await swipeLeft(q("market-card")!);
+    await click(q("market-price-add"));
     await fillPrice("系列B", "B店", "1200");
     await click(q("price-extra-add"));
     await click(q("price-extra-row")!.querySelectorAll('[data-testid="price-extra-rank-btn"]')[1]); // A（1件目と同じ状態）
@@ -559,24 +558,38 @@ describe("相場調査メモの画面", () => {
     expect(addMPrice).toHaveBeenCalledWith(PID, "m1", expect.objectContaining({ storeName: "X店", chainName: "系列X", priceYen: 500 }));
   });
 
-  it("左スワイプで価格だけを素早く追加（カード名は出さない）。詳細の「価格を記録」からも追加できる", async () => {
-    mdata = { cards: [mcard()], prices: [], purchases: [] };
+  it("登録の通信例外で入力が消えず、再試行では作成済みのカードに価格だけを登録する", async () => {
+    addMPrice.mockRejectedValueOnce(new Error("offline"));
     await mount(createElement(MarketMemoView));
-    await swipeLeft(q("market-card")!);
-    expect(q("market-quick-sheet")).not.toBeNull();
-    expect(q("market-card-name")).toBeNull();
-    await fillPrice("系列Y", "Y店", "700");
-    await click(q("price-rank")!.querySelectorAll("button")[2]);
+    await click(q("market-add"));
+    await type(q("market-card-name") as HTMLInputElement, "リザードンex");
+    await fillPrice("系列X", "X店", "500");
     await click(q("price-submit"));
-    expect(addMPrice).toHaveBeenCalledWith(PID, "m1", expect.objectContaining({ storeName: "Y店", chainName: "系列Y", condition: "B", priceYen: 700 }));
-    expect(q("market-quick-sheet")).toBeNull();
-    // 詳細から
-    addMPrice.mockClear();
+    expect(q("price-error")?.textContent).toContain("保存結果を確認できませんでした");
+    expect((q("price-yen") as HTMLInputElement).value).toBe("500");
+    expect((q("price-submit") as HTMLButtonElement).disabled).toBe(false);
+    expect(createCard).toHaveBeenCalledTimes(1);
+    await click(q("price-submit"));
+    expect(createCard).toHaveBeenCalledTimes(1);
+    expect(addMPrice).toHaveBeenCalledTimes(2);
+    expect(q("market-add-sheet")).toBeNull();
+  });
+
+  it("過去価格を選んで同額を本日分に追加する。新価格で更新しても過去の記録を上書きしない", async () => {
+    mdata = { cards: [mcard()], prices: [mprice({ chainName: "系列X", priceYen: 700 }), mprice({ id: "old", chainName: "系列X", surveyedOn: "2026-11-08", priceYen: 500 })], purchases: [] };
+    await mount(createElement(MarketMemoView));
     await click(q("market-card-open"));
-    await click(q("market-price-add"));
-    await fillPrice("系列Z", "Z店", "650");
-    await click(q("price-submit"));
-    expect(addMPrice).toHaveBeenCalledWith(PID, "m1", expect.objectContaining({ storeName: "Z店", priceYen: 650 }));
+    await click(q("price-row"));
+    await click(qa("price-history-row").find((x) => x.textContent!.includes("2026-11-08"))!);
+    expect(q("price-confirm")?.textContent).toBe("現在価格で更新");
+    await click(q("price-confirm"));
+    expect(addMPrice).toHaveBeenLastCalledWith(PID, "m1", expect.objectContaining({ storeName: "A店", chainName: "系列X", surveyedOn: "2026-11-17", priceYen: 500 }));
+    await click(q("price-row"));
+    await click(q("price-new-open"));
+    await type(q("price-new-input") as HTMLInputElement, "680");
+    await click(q("price-new-save"));
+    expect(addMPrice).toHaveBeenLastCalledWith(PID, "m1", expect.objectContaining({ surveyedOn: "2026-11-17", priceYen: 680 }));
+    expect(mdata.prices.map((p) => p.priceYen)).toEqual([700, 500]);
   });
 
   it("カード一覧の並び替え: アイコンのみのボタンで 新着順 → 図鑑番号順 → 価格降順 → 価格昇順 → 状態順 → レアリティ順 → 五十音順 → 新着順。価格の記録が無いカードは価格・状態の並びで最後。購入済みの表示切替は常に使える", async () => {
@@ -772,5 +785,6 @@ describe("相場調査メモの画面", () => {
     expect(buyM).not.toHaveBeenCalled();
     await click(q("buy-ok"));
     expect(buyM).toHaveBeenCalledTimes(1);
+    expect(buyM).toHaveBeenCalledWith(PID, expect.any(String));
   });
 });

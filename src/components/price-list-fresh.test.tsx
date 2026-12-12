@@ -62,7 +62,7 @@ describe("価格一覧: 最新・完売・更新", () => {
     expect(b.getAttribute("data-best")).toBe("false");
     await click(b);
     expect(q("detail-soldout")).not.toBeNull();
-    expect(q("price-confirm")!.textContent).toBe("更新販売中に戻す");
+    expect(q("price-confirm")!.textContent).toBe("現在価格で更新販売中に戻す");
     expect((q("price-soldout") as HTMLButtonElement).disabled).toBe(true); // 完売済みは押せない
   });
 
@@ -118,12 +118,12 @@ describe("価格一覧: 最新・完売・更新", () => {
     expect(onEdit).toHaveBeenCalledTimes(1);
   });
 
-  it("詳細の操作ボタンの配置（2026-12）: 3列×2行。1行目=この価格で購入・編集・更新／2行目=完売・削除・空欄", async () => {
-    await mount([row({ id: "a" })], [], { onConfirm: vi.fn(async () => null), onSoldOut: vi.fn(async () => null) });
+  it("詳細の操作ボタンの配置: 3列×2行。同額と新価格の更新を右列に揃える", async () => {
+    await mount([row({ id: "a" })], [], { onConfirm: vi.fn(async () => null), onNewPrice: vi.fn(async () => null), onSoldOut: vi.fn(async () => null) });
     await click(q("price-row"));
     const grid = q("price-actions")!;
     expect(grid.className).toContain("grid-cols-3");
-    expect([...grid.children].map((c) => (c.tagName === "BUTTON" ? c.textContent : ""))).toEqual(["この価格で購入", "編集", "更新", "完売", "削除", ""]);
+    expect([...grid.children].map((c) => (c.tagName === "BUTTON" ? c.textContent : ""))).toEqual(["この価格で購入", "編集", "現在価格で更新", "完売", "削除", "新価格で更新"]);
     // 均等幅・押しやすい高さ（全ボタン同じ）
     [...grid.querySelectorAll("button")].forEach((b) => expect(b.className).toMatch(/\bh-12\b.*\bw-full\b|\bw-full\b.*\bh-12\b/));
   });
