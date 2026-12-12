@@ -2,6 +2,7 @@
  * 抽選候補の画面に出す、新方式の解析結果（1つの応募機会＝1件）。読み取りと変換だけ（書き込み・AIの呼び出しなし）。
  * 一覧・詳細・「確認・登録」は、ここで作った値を正式なデータとして使う（旧方式の下書きが無くても使える）。
  */
+import { opportunityState } from "@/lib/collector/candidate-visibility";
 import type { LotteryInput } from "@/lib/lottery-input";
 import type { LotteryDraft } from "@/lib/lottery-match";
 import type { AppData } from "@/types/domain";
@@ -54,7 +55,7 @@ const md = (v: string | null | undefined): string => {
 const range = (a: string | null | undefined, b: string | null | undefined): string => (md(a) || md(b) ? `${md(a)}〜${md(b)}` : "");
 
 /** 候補の応募機会（除外した機会も含む。順番は投稿の中の順） */
-export function opportunitiesOf(c: { draft: unknown; reasons: string[]; source_url: string | null }, proposals: readonly ViewProposal[], data: AppData, now: Date): OpportunityView[] {
+export function opportunitiesOf(c: { draft: unknown; reasons: string[]; source_url: string | null }, proposals: readonly ViewProposal[], data: AppData, now: Date, userView = false): OpportunityView[] {
   const plans = readPlans(c.draft);
   const states = ((c.draft as { autoApply?: Record<string, AutoItemState> } | null)?.autoApply ?? {}) as Record<string, AutoItemState>;
   return proposals.map((p) => {
@@ -93,8 +94,9 @@ export function opportunitiesOf(c: { draft: unknown; reasons: string[]; source_u
     add("応募方法", v("apply_method"));
     if (/^https?:\/\//.test(v("apply_url"))) add("応募先", hostOf(v("apply_url")), v("apply_url"));
     const done = st && (st.action === "created" || st.action === "linked" || st.action === "updated");
-    const state: OpportunityView["state"] = done ? "registered" : st?.action === "excluded" ? "excluded" : p.decision === "none" ? "working" : "open";
-    const reason = done ? (st.action === "created" ? "登録済み" : st.action === "updated" ? "登録済みの抽選を更新" : "登録済みの抽選と同じ") : st?.action === "excluded" ? st.reason ?? "対象外" : sp?.issues.length ? `判断の根拠を確認できない（${sp.issues[0]}）` : plan?.action === "hold" ? plan.missing || plan.reason : proposals.length === 1 ? c.reasons[0] ?? null : null;
+    const humanReview = userView ? p.fields._ask_human?.value : null;
+    const state = opportunityState(c.draft, { ...p, human_review: humanReview });
+    const reason = done ? (st.action === "created" ? "登録済み" : st.action === "updated" ? "登録済みの抽選を更新" : "登録済みの抽選と同じ") : st?.action === "excluded" ? st.reason ?? "対象外" : humanReview || (sp?.issues.length ? `判断の根拠を確認できない（${sp.issues[0]}）` : plan?.action === "hold" ? plan.missing || plan.reason : proposals.length === 1 ? c.reasons[0] ?? null : null);
     return {
       key: p.proposal_key,
       proposalId: p.id,

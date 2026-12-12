@@ -20,6 +20,7 @@ import { Sheet, SheetBody, SheetClose, SheetContent, SheetDescription, SheetTitl
 import { UndoToastProvider, useUndoToast } from "@/components/undo-toast";
 import { RANKS, type Rank } from "@/lib/collector/completeness";
 import { missingBadges } from "@/lib/collector/missing-badges";
+import { hasManualReview, isUserReviewCandidate } from "@/lib/collector/candidate-visibility";
 import { CANDIDATE_STATE_LABEL, CANDIDATE_STATES, candidateStates, NEW_HOURS, type CandidateState } from "@/lib/collector/candidate-state";
 import { filterRows, rankCounts, SORT_LABEL, sortRows, type SortKey } from "@/lib/collector/review-list";
 import { EXCLUDE_REASON_LABEL } from "@/lib/collector/user-rules";
@@ -114,7 +115,13 @@ function CandidatesInner({ candidates, proposals, proposalPreview, proposalShado
   const [detail, setDetail] = useState<CandidateView | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
 
-  const rows = useMemo(() => candidates.filter((c) => !hidden.has(c.id) && (c.kind !== "update" || (c.opportunities ?? []).some((o) => o.state === "open"))), [candidates, hidden]);
+  const rows = useMemo(() => candidates.flatMap((c) => {
+    if (hidden.has(c.id)) return [];
+    const ops = c.opportunities ?? [];
+    if (evalScope) return c.kind !== "update" || ops.some((o) => o.state === "open") ? [c] : [];
+    if (!isUserReviewCandidate(c, ops.map((o) => o.state))) return [];
+    return [{ ...c, opportunities: ops.filter((o) => o.state !== "working") }];
+  }), [candidates, hidden, evalScope]);
   const dueMs = (c: CandidateView) => {
     const dl = c.draft?.input?.applyDeadline;
     if (dl && dl.precision !== "unknown" && dl.date) return new Date(`${dl.date}T${dl.time || "23:59"}:00+09:00`).getTime();
@@ -277,7 +284,7 @@ function CandidatesInner({ candidates, proposals, proposalPreview, proposalShado
           const ops = (c.opportunities ?? []).filter((o) => o.state !== "excluded");
           const first = ops.find((o) => o.state === "open") ?? ops[0];
           // まだ判定していない候補は、投稿の本文を題名にしない
-          const waiting = !ops.length && !d;
+          const waiting = !ops.length && !d && !hasManualReview(c);
           const badges = waiting ? [] : missingBadges({ ...c, reasons: ops.length ? [] : c.reasons });
           const product = data.products.find((p) => (first?.productIds ?? f.productIds).includes(p.id));
           const title = (first ? [first.chain, first.store] : [f.chainName, f.storeName]).filter(Boolean).join(" ") || (waiting ? "AI判定待ち" : "店舗は未確認");
@@ -401,7 +408,7 @@ function DetailSheet({ c, proposals, shadow, confirmable, onClose, onRegister, o
   const out = ops.filter((o) => o.state === "excluded");
   const first = live[0];
   const uniqueReasons = [...new Set(c.reasons)];
-  const title = (first ? [first.chain, first.store] : [f.chainName, f.storeName]).filter(Boolean).join(" ") || (c.draft?.input ? "店舗は未確認" : "AI判定待ち");
+  const title = (first ? [first.chain, first.store] : [f.chainName, f.storeName]).filter(Boolean).join(" ") || (c.draft?.input || hasManualReview(c) ? "店舗は未確認" : "AI判定待ち");
   return (
     <Sheet open onOpenChange={(o) => !o && onClose()}>
       <SheetContent aria-describedby="candidate-detail-desc" data-testid="candidate-detail">
@@ -409,7 +416,7 @@ function DetailSheet({ c, proposals, shadow, confirmable, onClose, onRegister, o
           <ProductThumb product={data.products.find((p) => (first?.productIds ?? f.productIds).includes(p.id))} heightClass="h-12" />
           <div className="min-w-0 flex-1">
             <SheetTitle className="text-sm">{title}</SheetTitle>
-            <SheetDescription id="candidate-detail-desc">{live.length > 1 ? `${live.length}件の抽選` : (first?.products ?? f.productNames).join("・") || (c.draft?.input || first ? "商品名は未確認" : "新着の告知を読み取っています")}</SheetDescription>
+            <SheetDescription id="candidate-detail-desc">{live.length > 1 ? `${live.length}件の抽選` : (first?.products ?? f.productNames).join("・") || (c.draft?.input || first || hasManualReview(c) ? "商品名は未確認" : "新着の告知を読み取っています")}</SheetDescription>
           </div>
           <SheetClose className="min-h-10 rounded-md px-2 text-sm text-muted-foreground hover:bg-muted">閉じる</SheetClose>
         </div>
