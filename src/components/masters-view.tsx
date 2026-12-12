@@ -16,6 +16,7 @@ import { ProductDeleteButton, ProductMergeButton } from "@/components/product-me
 import { SetCompositionButton } from "@/components/product-set-dialog";
 import { chainDisplayName, chainKindTag } from "@/lib/chain-display";
 import { normName } from "@/lib/norm";
+import { productMasterDisplayName } from "@/lib/product-master-display";
 import { Button } from "@/components/ui/button";
 import { InfoTip } from "@/components/ui/info-tip";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -461,7 +462,7 @@ function MasterItem({
   const hasPos = entity.key === "stores" && row.latitude != null && row.longitude != null;
   const logoSrc = entity.key === "chains" ? (data.chains.find((c) => c.id === row.id)?.logoSrc ?? null) : null;
 
-  const sub = (entity.subFields ?? [])
+  const sub = (entity.key === "products" ? [] : entity.subFields ?? [])
     .map((f) => {
       const v = row[f];
       if (v == null || v === "") return null;
@@ -479,7 +480,7 @@ function MasterItem({
       else setError(res.error);
     });
 
-  const title = entity.key === "chains" ? rowChainName(row) : (entity.titleFields ?? [entity.titleField]).map((f) => (f.endsWith("_id") ? names[String(row[f])] : String(row[f] ?? "日付不明"))).join(" / ");
+  const title = entity.key === "chains" ? rowChainName(row) : entity.key === "products" ? productMasterDisplayName(String(row.official_name ?? "")) : (entity.titleFields ?? [entity.titleField]).map((f) => (f.endsWith("_id") ? names[String(row[f])] : String(row[f] ?? "日付不明"))).join(" / ");
   const kindTag = entity.key === "chains" ? chainKindTag({ name: String(row.name), brandGroup: (row.brand_group as string | null) ?? null, operationKind: (row.operation_kind as "direct" | "other" | "unconfirmed" | null) ?? null }) : null;
   const badges = (
     <>
@@ -497,7 +498,7 @@ function MasterItem({
         {entity.key === "products" && <ProductThumbById productId={row.id} heightClass="h-14" />}
         {entity.key === "chains" && <ChainLogoTile src={logoSrc} name={title} />}
         <div className="min-w-0 flex-1">
-          <p className={cn("text-sm font-bold", entity.key === "products" ? "line-clamp-2 break-words" : "break-words")}>
+          <p className="break-words text-sm font-bold">
             {title}
             {kindTag && (
               <span className="ml-1.5 align-middle text-xs font-normal text-muted-foreground" data-testid="chain-kind-tag">
@@ -507,7 +508,7 @@ function MasterItem({
             {badges}
           </p>
           {sub && <p className="truncate text-xs text-muted-foreground">{sub}</p>}
-          {(entity.key === "products" || entity.key === "chains") && typeof row.short_name === "string" && row.short_name.trim() !== "" && (
+          {entity.key === "chains" && typeof row.short_name === "string" && row.short_name.trim() !== "" && (
             <p className="truncate text-xs text-muted-foreground" data-testid="short-name">略称: {row.short_name}</p>
           )}
           {entity.key === "chains" && rows.chain_aliases.some((a) => a.chain_id === row.id) && (

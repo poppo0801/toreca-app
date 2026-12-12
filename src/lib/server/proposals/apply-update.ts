@@ -9,7 +9,7 @@
 import { appendHistory, MAX_AUTO_UPDATES_PER_DAY, type UpdateEntry } from "@/lib/collector/auto-update";
 import { flexInputToDb, EMPTY_FLEX, type FlexInput } from "@/lib/lottery-input";
 import type { FinalPlan, UpdateField } from "@/lib/judgment/xsource/finalize";
-import type { Db } from "@/lib/server/lottery-service";
+import { validateGroupingMembers, type Db } from "@/lib/server/lottery-service";
 
 type Loose = { from: (n: string) => any }; // eslint-disable-line @typescript-eslint/no-explicit-any
 const DATE_COL: Partial<Record<UpdateField, { col: string; key: string; label: string }>> = {
@@ -98,6 +98,8 @@ export async function groupAutoLotteries(db: Db, householdId: string, ids: strin
     const groups = [...new Set(ls.map((l) => l.bulk_group_id).filter((g): g is string => !!g))];
     if (groups.length > 1) return null;
     let gid = groups[0] ?? null;
+    const check = await validateGroupingMembers(db, ids, gid, householdId);
+    if (!check.ok) return null;
     if (gid) {
       const g = (await t("lottery_bulk_groups").select("id,dissolved_at").eq("household_id", householdId).eq("id", gid).maybeSingle()) as { data: { dissolved_at: string | null } | null };
       if (!g.data || g.data.dissolved_at) return null;

@@ -18,6 +18,7 @@ import { ONLINE_STORE_NAME, isOnlineStore, isOnlineStoreName } from "@/lib/store
 import { ackCautions, pruneCautionsOnEdit, type EditSnapshot } from "@/lib/live-cautions";
 import { normalizeCautions, type Caution } from "@/lib/collector/attention";
 import { findDuplicates } from "@/lib/lottery-match";
+import { canGroupLotteries } from "@/lib/lottery-group";
 import { loadMasterEntries, resolveMasterAndLearn } from "@/lib/server/master-identity/alias-service";
 import { validateLink } from "@/lib/profile-link";
 import { dbToFlex, lotteryInputSchema, validateMultiMode, type LotteryInput } from "@/lib/lottery-input";
@@ -29,6 +30,7 @@ import type {
   EventState,
   FulfillmentStatus,
   ItemUnit,
+  Lottery,
   LotteryGroupProposal,
   MultiMode,
   ProductKind,
@@ -234,6 +236,21 @@ export interface ResolveResult {
 export async function resolveProposal(db: Db, proposalId: string, action: "approve" | "reject" | "auto_apply", note: string | null, actor: string | null, asHouseholdId: string | null = null): Promise<ServiceResult<ResolveResult>> {
   if (!/^[0-9a-f-]{36}$/i.test(proposalId)) return fail("リクエストが不正です");
   const a = db as any; // eslint-disable-line @typescript-eslint/no-explicit-any -- 新しい関数は生成型に無い
+  if (action !== "reject") {
+    let proposalQuery = a.from("lottery_group_proposals").select("status,kind,subject_lottery_id,lottery_ids,target_group_id").eq("id", proposalId);
+    if (asHouseholdId) proposalQuery = proposalQuery.eq("household_id", asHouseholdId);
+    const { data: proposal, error: readError } = await proposalQuery.maybeSingle() as {
+      data: { status: string; kind: string; subject_lottery_id: string; lottery_ids: string[]; target_group_id: string | null } | null;
+      error: PgError | null;
+    };
+    if (readError) return fail("提案の応募期間・条件を確認できませんでした。再読み込みしてください");
+    if (!proposal) return fail("提案が見つかりません");
+    // 処理済みの提案は従来どおりRPCで再実行結果を取得する（グループの変更は起こらない）。
+    if (proposal.status === "pending" && (proposal.kind === "new_group" || proposal.kind === "add_to_group")) {
+      const check = await validateGroupingMembers(db, [...proposal.lottery_ids, proposal.subject_lottery_id], proposal.target_group_id, asHouseholdId ?? undefined);
+      if (!check.ok) return check;
+    }
+  }
   const { data, error } = asHouseholdId
     ? await a.rpc("resolve_lottery_group_proposal_as", { p_id: proposalId, p_action: action, p_note: note, p_actor: actor, p_household: asHouseholdId })
     : await a.rpc("resolve_lottery_group_proposal_tx", { p_id: proposalId, p_action: action, p_note: note, p_actor: actor });
@@ -388,6 +405,65 @@ async function loadOptional(db: Db, householdId?: string): Promise<{ battles: Ap
   }
   return { battles, settings, chainAliases, storeAliases, profileSettings, chainConditions, chainConditionStates, lotteryGroups };
 }
+function mapLottery(l: Database["public"]["Tables"]["lotteries"]["Row"], items: Database["public"]["Tables"]["lottery_items"]["Row"][]): Lottery {
+  return {
+    id: l.id,
+    groupId: (l as unknown as { bulk_group_id?: string | null }).bulk_group_id ?? undefined,
+    campaignId: l.campaign_id ?? undefined,
+    chainId: l.chain_id,
+    storeId: l.store_id,
+    items: items
+      .filter((i) => i.lottery_id === l.id)
+      .sort((a, b) => a.created_at.localeCompare(b.created_at))
+      .map((i) => ({ id: i.id, productId: i.product_id, quantity: i.quantity, unit: i.unit as ItemUnit })),
+    multiMode: l.multi_mode as MultiMode,
+    applyStart: dbToFlex(l.apply_start_precision, l.apply_start_date, l.apply_start_at),
+    applyDeadline: dbToFlex(l.apply_deadline_precision, l.apply_deadline_date, l.apply_deadline_at),
+    resultDate: dbToFlex(l.result_precision, l.result_date, l.result_at),
+    resultEndDate: l.result_end_date ?? undefined,
+    procedureStart: dbToFlex(l.procedure_start_precision, l.procedure_start_date, l.procedure_start_at),
+    procedureDeadline: dbToFlex(l.procedure_deadline_precision, l.procedure_deadline_date, l.procedure_deadline_at),
+    procedureSplit: l.procedure_split,
+    receiveStart: dbToFlex(l.receive_start_precision, l.receive_start_date, l.receive_start_at),
+    receiveDeadline: dbToFlex(l.receive_deadline_precision, l.receive_deadline_date, l.receive_deadline_at),
+    kind: l.lottery_kind as "normal" | "ongoing" | "invite",
+    validUntil: l.valid_until_date ?? undefined,
+    receiveMethod: l.receive_method as "store" | "shipping" | "either" | "unknown",
+    applyMethod: l.apply_method as "web" | "store" | "app" | "serial" | "unknown",
+    conditionsText: l.conditions_text,
+    verificationText: l.verification_text,
+    announcementMethod: l.announcement_method,
+    announcementMethods: normalizeAnnounceMethods(l.announcement_methods ?? []),
+    announcementTarget: isAnnounceTarget(l.announcement_target) ? l.announcement_target : "unknown",
+    announcementInferred: l.announcement_inferred ?? false,
+    requirementTags: normalizeRequirementTags(l.requirement_tags ?? []),
+    requirementLogic: isRequirementLogic(l.requirement_logic) ? l.requirement_logic : "and",
+    requirementDetails: sanitizeRequirementDetails(l.requirement_details),
+    announcementUrl: l.announcement_url ?? undefined,
+    sourceUrls: l.source_urls,
+    eventState: l.event_state as EventState,
+    limit: { basis: l.limit_basis as "account" | "person" | "family" | "address" | "unknown", maxCount: l.limit_max_count },
+    sourceKind: l.source_kind as "manual" | "x_parse" | "auto" | "import",
+    registrationPath: (l.registration_path ?? (l.source_kind === "auto" ? "auto" : "manual")) as "manual" | "manual_ai" | "auto" | "auto_confirmed",
+    confirmedAt: l.confirmed_at ?? null,
+    isNew: l.is_new,
+    memo: l.memo,
+    boxShrinkHint: (l.box_shrink_hint ?? null) as BoxShrinkHint | null,
+    storeMode: (l.store_mode ?? "fixed") as "fixed" | "select_on_apply" | "none",
+    formDecl: ((): import("@/types/domain").Lottery["formDecl"] => {
+      const r = l as unknown as { lottery_form?: string | null; lottery_form_source?: string | null };
+      return r.lottery_form && r.lottery_form_source ? ({ form: r.lottery_form, source: r.lottery_form_source } as import("@/types/domain").Lottery["formDecl"]) : null;
+    })(),
+    selectableStores: Array.isArray(l.selectable_stores) ? (l.selectable_stores as { name?: unknown; prefecture?: unknown }[]).flatMap((x) => (typeof x?.name === "string" && x.name ? [{ name: x.name, prefecture: typeof x.prefecture === "string" ? x.prefecture : "" }] : [])) : [],
+    createdAt: l.created_at,
+    updatedAt: l.updated_at,
+    unconfirmedFields: l.unconfirmed_fields ?? [],
+    cautions: normalizeCautions(l.cautions),
+    confidence: (l.confidence ?? null) as import("@/types/domain").Lottery["confidence"],
+    updateHistory: (Array.isArray((l as unknown as { update_history?: unknown }).update_history) ? ((l as unknown as { update_history: Record<string, unknown>[] }).update_history) : []).flatMap((h) => (typeof h?.id === "string" && typeof h?.at === "string" ? [{ id: h.id, at: h.at, summary: Array.isArray(h.summary) ? (h.summary as unknown[]).filter((x): x is string => typeof x === "string") : [], sourceUrl: typeof h.sourceUrl === "string" ? h.sourceUrl : "", official: h.official === true, ...(typeof h.revertedAt === "string" ? { revertedAt: h.revertedAt } : {}) }] : [])),
+  };
+}
+
 /**
  * 世帯の全データを読み込む。householdId を指定すると、その世帯だけに絞る
  * （service_role で複数世帯を扱う通知ジョブ用。通常のユーザー接続はRLSで自世帯のみ）。
@@ -554,62 +630,7 @@ export async function loadAppData(db: Db, householdId?: string): Promise<AppData
     campaigns: campaigns.map((c) => ({ id: c.id, name: c.name, chainId: c.chain_id, storeRule: c.store_rule as "one_store" | "multi" })),
     ...(lotteryGroups ? { lotteryGroups } : {}),
     ...(groupProposals.length > 0 ? { groupProposals } : {}),
-    lotteries: lotteries.map((l) => ({
-      id: l.id,
-      groupId: (l as unknown as { bulk_group_id?: string | null }).bulk_group_id ?? undefined,
-      campaignId: l.campaign_id ?? undefined,
-      chainId: l.chain_id,
-      storeId: l.store_id,
-      items: items
-        .filter((i) => i.lottery_id === l.id)
-        .sort((a, b) => a.created_at.localeCompare(b.created_at))
-        .map((i) => ({ id: i.id, productId: i.product_id, quantity: i.quantity, unit: i.unit as ItemUnit })),
-      multiMode: l.multi_mode as MultiMode,
-      applyStart: dbToFlex(l.apply_start_precision, l.apply_start_date, l.apply_start_at),
-      applyDeadline: dbToFlex(l.apply_deadline_precision, l.apply_deadline_date, l.apply_deadline_at),
-      resultDate: dbToFlex(l.result_precision, l.result_date, l.result_at),
-      resultEndDate: l.result_end_date ?? undefined,
-      procedureStart: dbToFlex(l.procedure_start_precision, l.procedure_start_date, l.procedure_start_at),
-      procedureDeadline: dbToFlex(l.procedure_deadline_precision, l.procedure_deadline_date, l.procedure_deadline_at),
-      procedureSplit: l.procedure_split,
-      receiveStart: dbToFlex(l.receive_start_precision, l.receive_start_date, l.receive_start_at),
-      receiveDeadline: dbToFlex(l.receive_deadline_precision, l.receive_deadline_date, l.receive_deadline_at),
-      kind: l.lottery_kind as "normal" | "ongoing" | "invite",
-      validUntil: l.valid_until_date ?? undefined,
-      receiveMethod: l.receive_method as "store" | "shipping" | "either" | "unknown",
-      applyMethod: l.apply_method as "web" | "store" | "app" | "serial" | "unknown",
-      conditionsText: l.conditions_text,
-      verificationText: l.verification_text,
-      announcementMethod: l.announcement_method,
-      announcementMethods: normalizeAnnounceMethods(l.announcement_methods ?? []),
-      announcementTarget: isAnnounceTarget(l.announcement_target) ? l.announcement_target : "unknown",
-      announcementInferred: l.announcement_inferred ?? false,
-      requirementTags: normalizeRequirementTags(l.requirement_tags ?? []),
-      requirementLogic: isRequirementLogic(l.requirement_logic) ? l.requirement_logic : "and",
-      requirementDetails: sanitizeRequirementDetails(l.requirement_details),
-      announcementUrl: l.announcement_url ?? undefined,
-      sourceUrls: l.source_urls,
-      eventState: l.event_state as EventState,
-      limit: { basis: l.limit_basis as "account" | "person" | "family" | "address" | "unknown", maxCount: l.limit_max_count },
-      sourceKind: l.source_kind as "manual" | "x_parse" | "auto" | "import",
-      registrationPath: (l.registration_path ?? (l.source_kind === "auto" ? "auto" : "manual")) as "manual" | "manual_ai" | "auto" | "auto_confirmed",
-      confirmedAt: l.confirmed_at ?? null,
-      isNew: l.is_new,
-      memo: l.memo,
-      boxShrinkHint: (l.box_shrink_hint ?? null) as BoxShrinkHint | null,
-      storeMode: (l.store_mode ?? "fixed") as "fixed" | "select_on_apply" | "none",
-      formDecl: ((): import("@/types/domain").Lottery["formDecl"] => {
-        const r = l as unknown as { lottery_form?: string | null; lottery_form_source?: string | null };
-        return r.lottery_form && r.lottery_form_source ? ({ form: r.lottery_form, source: r.lottery_form_source } as import("@/types/domain").Lottery["formDecl"]) : null;
-      })(),
-      selectableStores: Array.isArray(l.selectable_stores) ? (l.selectable_stores as { name?: unknown; prefecture?: unknown }[]).flatMap((x) => (typeof x?.name === "string" && x.name ? [{ name: x.name, prefecture: typeof x.prefecture === "string" ? x.prefecture : "" }] : [])) : [],
-      createdAt: l.created_at,
-      updatedAt: l.updated_at,
-      unconfirmedFields: l.unconfirmed_fields ?? [],
-      cautions: normalizeCautions(l.cautions),
-      confidence: (l.confidence ?? null) as import("@/types/domain").Lottery["confidence"],
-      updateHistory: (Array.isArray((l as unknown as { update_history?: unknown }).update_history) ? ((l as unknown as { update_history: Record<string, unknown>[] }).update_history) : []).flatMap((h) => (typeof h?.id === "string" && typeof h?.at === "string" ? [{ id: h.id, at: h.at, summary: Array.isArray(h.summary) ? (h.summary as unknown[]).filter((x): x is string => typeof x === "string") : [], sourceUrl: typeof h.sourceUrl === "string" ? h.sourceUrl : "", official: h.official === true, ...(typeof h.revertedAt === "string" ? { revertedAt: h.revertedAt } : {}) }] : [])),
-    })),
+    lotteries: lotteries.map((l) => mapLottery(l, items)),
     management: mgmt
       .filter((m) => liveLotteryIds.has(m.lottery_id))
       .map((m) => ({
@@ -1125,12 +1146,40 @@ export interface GroupOptions {
   /** グループ化の根拠（共通の項目・メモなど） */
   basis?: Record<string, unknown>;
 }
+/** 同一条件の別店舗か、対象と追加先の最新データで確認する。service_role のときは世帯を必ず明示。 */
+export async function validateGroupingMembers(db: Db, lotteryIds: string[], groupId: string | null, householdId?: string): Promise<ServiceResult> {
+  const inputIds = [...new Set(lotteryIds)];
+  if (!inputIds.length || inputIds.length > 100) return fail("抽選の件数が不正です");
+  const groupQuery = db.from("lotteries").select("*");
+  const selectedQuery = db.from("lotteries").select("*");
+  const itemsQuery = db.from("lottery_items").select("*");
+  const [selected, existing] = await Promise.all([
+    (householdId ? selectedQuery.eq("household_id", householdId) : selectedQuery).in("id", inputIds).is("archived_at", null),
+    groupId
+      ? (householdId ? groupQuery.eq("household_id", householdId) : groupQuery).eq("bulk_group_id" as never, groupId as never).is("archived_at", null).limit(101)
+      : Promise.resolve({ data: [], error: null }),
+  ]);
+  if (selected.error || existing.error) return fail("抽選の応募期間・条件を確認できませんでした。再読み込みしてください");
+  if (selected.data?.length !== inputIds.length) return fail("除外済み・存在しない抽選は、グループにできません");
+  const unique = new Map([...(selected.data ?? []), ...(existing.data ?? [])].map((l) => [l.id, l]));
+  if (unique.size > 100) return fail("グループにまとめられる抽選は100件までです");
+  const itemRows = await (householdId ? itemsQuery.eq("household_id", householdId) : itemsQuery).in("lottery_id", [...unique.keys()]);
+  if (itemRows.error || !itemRows.data) return fail("抽選の対象商品を確認できませんでした。再読み込みしてください");
+  const groupItems = itemRows.data;
+  if (!canGroupLotteries([...unique.values()].map((l) => mapLottery(l, groupItems)))) {
+    return fail("応募期間や条件が一致する別店舗の抽選だけをまとめられます");
+  }
+  return ok(undefined);
+}
+
 /** 複数の抽選をグループにまとめる（新規または既存グループへ追加）。同じ系列のみ。抽選ID・応募・当選の記録は変えない（DB関数 group_lotteries_tx） */
 export async function groupLotteries(db: Db, lotteryIds: string[], opts: GroupOptions, actor: string | null): Promise<ServiceResult<{ groupId: string }>> {
   const ids = z.array(z.uuid()).min(1).max(100).safeParse(lotteryIds);
   const p = z.object({ groupId: z.uuid().nullable().optional(), title: z.string().trim().max(100).optional() }).safeParse({ groupId: opts.groupId ?? null, title: opts.title ?? "" });
   if (!ids.success || !p.success || (actor !== null && !uuid.safeParse(actor).success)) return fail("リクエストが不正です");
   if (!p.data.groupId && ids.data.length < 2) return fail("グループにするには、2件以上の抽選を選択してください");
+  const check = await validateGroupingMembers(db, ids.data, p.data.groupId ?? null);
+  if (!check.ok) return check;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- 新しい関数は生成型に含まれない場合がある
   const { data, error } = await (db as any).rpc("group_lotteries_tx", { p_ids: ids.data, p_group: p.data.groupId ?? null, p_title: p.data.title ?? "", p_origin: "manual", p_basis: { ...(opts.basis ?? {}), by: "manual" }, p_actor: actor });
   if (error) {

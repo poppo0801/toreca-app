@@ -1,12 +1,13 @@
 import { formatShort } from "@/lib/datetime";
 import { myApplication } from "@/lib/lottery-flow";
+import { sanitizeRequirementDetails } from "@/lib/lottery-taxonomy";
 import type { AppData, FlexibleDate, Lottery, LotteryGroup } from "@/types/domain";
 
 /**
  * 複数店舗抽選のグループ（Stage 8U-2）の純粋なロジック。
  *  - 親カードは表示・展開専用。子（店舗別の抽選）は従来どおり独立して管理する（応募・当落・スワイプ・編集は抽選ごと）。
  *  - グループ化は「明示的な所属」（手動・一括登録・保存して複製・他店舗に複製・将来のAI）だけで決まる。単に系列名が同じというだけではグループにしない。
- *    commonality（共通性）の判定は、手動グループ化の候補を示すためと、グループ化の根拠（basis）を記録するためだけに使う。
+ *    既存の所属であっても、店舗以外の抽選条件が一致しない場合は個別に表示する。
  */
 
 export type ListRow = { kind: "single"; key: string; lottery: Lottery } | GroupRow;
@@ -26,9 +27,18 @@ export interface GroupRow {
  */
 export function buildListRows(lotteries: Lottery[], data: Pick<AppData, "lotteries" | "lotteryGroups">): ListRow[] {
   const groups = new Map((data.lotteryGroups ?? []).map((g) => [g.id, g]));
+  const allByGroup = new Map<string, Lottery[]>();
+  for (const l of data.lotteries) {
+    if (l.groupId && groups.has(l.groupId)) {
+      const all = allByGroup.get(l.groupId) ?? [];
+      all.push(l);
+      allByGroup.set(l.groupId, all);
+    }
+  }
+  const eligible = new Set([...allByGroup].filter(([, all]) => canGroupLotteries(all)).map(([id]) => id));
   const visibleByGroup = new Map<string, Lottery[]>();
   for (const l of lotteries) {
-    if (l.groupId && groups.has(l.groupId)) visibleByGroup.set(l.groupId, [...(visibleByGroup.get(l.groupId) ?? []), l]);
+    if (l.groupId && eligible.has(l.groupId)) visibleByGroup.set(l.groupId, [...(visibleByGroup.get(l.groupId) ?? []), l]);
   }
   const rows: ListRow[] = [];
   const emitted = new Set<string>();
@@ -40,7 +50,7 @@ export function buildListRows(lotteries: Lottery[], data: Pick<AppData, "lotteri
     }
     if (emitted.has(l.groupId)) continue;
     emitted.add(l.groupId);
-    rows.push({ kind: "group", key: `g:${l.groupId}`, group: groups.get(l.groupId)!, members, all: data.lotteries.filter((x) => x.groupId === l.groupId) });
+    rows.push({ kind: "group", key: `g:${l.groupId}`, group: groups.get(l.groupId)!, members, all: allByGroup.get(l.groupId)! });
   }
   return rows;
 }
@@ -107,31 +117,69 @@ export function summarizeGroup(row: GroupRow, data: Pick<AppData, "chains" | "pr
   };
 }
 
-/** 共通性の指紋（系列・商品の組・応募期間・発表日・応募方式）。同じ企画かどうかの手がかり。グループ化の自動判定には使わない */
-export function commonality(l: Lottery): { chain: string; products: string; start: string; deadline: string; announce: string; applyMethod: string } {
+/** 日付だけ／時刻まで／不明を別の値として扱い、同じ瞬間はオフセット表記が違っても一致。 */
+function exactDate(f?: FlexibleDate): string {
+  if (!f || f.precision === "unknown") return "";
+  if (f.precision === "date_only") return f.date;
+  const ms = Date.parse(f.at);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : "";
+}
+
+/** 共通性の指紋。応募先や情報源のURL、店舗、メモ、個人の応募状況は店舗ごとに保持する。 */
+export function commonality(l: Lottery) {
   return {
     chain: l.chainId,
-    products: [...l.items.map((i) => i.productId)].sort().join(","),
-    start: flexIso(l.applyStart) ?? "",
-    deadline: flexIso(l.applyDeadline) ?? "",
-    announce: flexIso(l.resultDate) ?? "",
+    products: JSON.stringify(l.items.map((i) => [i.productId, i.quantity, i.unit]).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)))),
+    start: exactDate(l.applyStart),
+    deadline: exactDate(l.applyDeadline),
+    announce: exactDate(l.resultDate),
+    announceEnd: l.resultEndDate ?? "",
+    procedureStart: exactDate(l.procedureStart),
+    procedureDeadline: exactDate(l.procedureDeadline),
+    split: l.procedureSplit === true,
+    receiveStart: l.procedureSplit ? exactDate(l.receiveStart) : "",
+    receiveDeadline: l.procedureSplit ? exactDate(l.receiveDeadline) : "",
     applyMethod: l.applyMethod,
+    receiveMethod: l.receiveMethod,
+    announceMethods: JSON.stringify([...(l.announcementMethods ?? [])].sort()),
+    announceTarget: l.announcementTarget ?? "",
+    announcementMethod: normText(l.announcementMethod ?? ""),
+    multiMode: l.multiMode,
+    kind: l.kind ?? "normal",
+    validUntil: l.validUntil ?? "",
+    boxShrink: l.boxShrinkHint ?? "",
+    limitBasis: l.limit.basis,
+    limitCount: l.limit.maxCount,
+    conditions: normText(l.conditionsText ?? ""),
+    verifications: normText(l.verificationText ?? ""),
+    requirementTags: JSON.stringify([...(l.requirementTags ?? [])].sort()),
+    requirementLogic: l.requirementLogic ?? "and",
+    requirementDetails: JSON.stringify(sanitizeRequirementDetails(l.requirementDetails)),
   };
 }
-export const commonalityKey = (l: Lottery): string => Object.values(commonality(l)).join("|");
+export const commonalityKey = (l: Lottery): string => JSON.stringify(commonality(l));
 
-/**
- * 手動グループ化の候補: 選んだ抽選と、系列・商品・応募期間・発表日・応募方式が同じで、まだグループに入っていない、別の店舗の抽選。
- * 8F-5: 同一店舗の重複（グループ化ではなく重複管理の対象）と、店舗選択式の抽選（グループ化の対象外）は候補にしない。
- */
-export function suggestGroupMates(base: Lottery, all: Lottery[]): Lottery[] {
-  const k = commonalityKey(base);
-  if (base.storeMode === "select_on_apply") return [];
-  return all.filter((l) => l.id !== base.id && !l.groupId && commonalityKey(l) === k && l.storeMode !== "select_on_apply" && !(base.storeId && l.storeId && base.storeId === l.storeId));
+/** 同一系列で、別々の固定店舗の抽選。応募期間の不明を一致とはみなさない。 */
+export function canGroupLotteries(lotteries: Lottery[]): boolean {
+  const first = lotteries[0];
+  if (lotteries.length < 2 || !first.chainId || !first.items.length || !exactDate(first.applyStart) || !exactDate(first.applyDeadline)) return false;
+  const fingerprint = commonalityKey(first);
+  const stores = new Set<string>();
+  for (const l of lotteries) {
+    if (!l.storeId || stores.has(l.storeId) || (l.storeMode ?? "fixed") !== "fixed" || l.formDecl?.form === "store_select" || commonalityKey(l) !== fingerprint) return false;
+    stores.add(l.storeId);
+  }
+  return true;
 }
 
-/** グループ化の根拠（basis）。共通している項目と、異なる項目を記録する（手動・AIのどちらでも、あとから確認できる）。店舗ごとのURL・条件の違いは許容する */
+/** 手動グループ化の候補: 共通条件が確認できる、もう一方の店舗の未所属抽選のみ。 */
+export function suggestGroupMates(base: Lottery, all: Lottery[]): Lottery[] {
+  return all.filter((l) => l.id !== base.id && !l.groupId && canGroupLotteries([base, l]));
+}
+
+/** グループ化の根拠（basis）。共通している項目と、異なる項目を記録する（手動・AIのどちらでも、あとから確認できる）。店舗ごとの情報源URLは比較に含めない */
 export function groupBasis(lotteries: Lottery[]): { common: string[]; differs: string[]; chainId: string | null; lotteryCount: number } {
+  if (lotteries.length === 0) return { common: [], differs: [], chainId: null, lotteryCount: 0 };
   const fields = Object.keys(commonality(lotteries[0])) as (keyof ReturnType<typeof commonality>)[];
   const common: string[] = [];
   const differs: string[] = [];

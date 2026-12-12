@@ -228,3 +228,22 @@ describe("Stage 7R: 系列行のレイアウトとカードボックスの2系�
     expect(q("store-add-in-chain")).not.toBeNull();
   });
 });
+
+describe("商品マスターの一覧名", () => {
+  it("汎用の接頭辞・区分の行は表示せず、編集では元データを保持する", () => {
+    const fixture = rows();
+    fixture.products = [{
+      id: "p1", official_name: "拡張パック「30th CELEBRATION」",
+      short_name: "30周年", product_code: "M6a", category: "pokemon_card",
+      product_kind: "expansion_pack", packs_per_box: 20, archived_at: null,
+    }];
+    act(() => root.render(createElement(MastersView, { rows: fixture, rules: [] })));
+    click([...document.body.querySelectorAll<HTMLElement>('[role="tab"]')].find((t) => t.textContent === "商品"));
+    const row = q("master-row")!;
+    expect(row.querySelector("p")!.textContent).toBe("30th CELEBRATION");
+    expect(row.textContent).not.toMatch(/拡張パック|M6a|略称/);
+    click([...row.querySelectorAll("button")].find((b) => b.textContent === "編集"));
+    const inputs = [...document.body.querySelectorAll<HTMLInputElement>('input')];
+    expect(inputs.some((input) => input.value === "拡張パック「30th CELEBRATION」")).toBe(true);
+  });
+});

@@ -1,12 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { loadStoreHistoryAction, type HistoryRecord } from "@/app/(app)/market-memo/daily-actions";
 import { useApp } from "@/components/app-provider";
 import { Button } from "@/components/ui/button";
 import { defaultPair, latestInput, normStore, parseAmount, RANKS, recentPairs, type InputStamp, type PriceInput, type Rank, type StorePair } from "@/lib/zukan/zukan";
 import { cn } from "@/lib/utils";
+import { parsePriceInput } from "@/lib/zukan/rows";
 
 /** 日本時間の今日（YYYY-MM-DD） */
 export const jstToday = (now: Date): string => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Tokyo", year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
@@ -58,8 +59,12 @@ export function usePriceCandidates(records: readonly { chainName: string; storeN
 export function useStoreCandidates() {
   const [records, setRecords] = useState<HistoryRecord[]>([]);
   const refresh = useCallback(async () => {
-    const r = await loadStoreHistoryAction();
-    if (r.ok) setRecords(r.records);
+    try {
+      const r = await loadStoreHistoryAction();
+      if (r.ok) setRecords(r.records);
+    } catch {
+      // 入力候補の読み込みに失敗しても、手入力で保存できる。
+    }
   }, []);
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- 表示時に共通の履歴を読み込む（非同期で反映）
@@ -137,6 +142,7 @@ export function PriceForm({
   }, [latest, initial, touched]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const saving = useRef(false);
   const set = <K extends keyof PriceFormValue>(k: K, val: PriceFormValue[K]) => {
     if (k === "chainName" || k === "storeName") setTouched(true);
     setV((c) => ({ ...c, [k]: val }));
@@ -146,7 +152,7 @@ export function PriceForm({
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (busy) return;
+    if (saving.current) return;
     if (!v.chainName.trim()) return setError("系列を入力してください");
     if (!v.storeName.trim()) return setError("店舗を入力してください");
     const amount = parseAmount(v.price);
@@ -165,12 +171,23 @@ export function PriceForm({
       seen.add(x.condition);
       items.push({ ...base, condition: x.condition, priceYen: a });
     }
+    for (const item of items) {
+      const parsed = parsePriceInput(item);
+      if (!parsed.success) return setError(parsed.error.issues[0]?.message ?? "入力内容を確認してください");
+    }
+    saving.current = true;
     setBusy(true);
     setError(null);
-    const err = multi && items.length > 1 ? await onSubmitBatch!(items) : await onSubmit(items[0]);
-    setBusy(false);
-    if (err) setError(err);
-    else void refreshHistory?.();
+    try {
+      const err = multi && items.length > 1 ? await onSubmitBatch!(items) : await onSubmit(items[0]);
+      if (err) setError(err);
+      else void refreshHistory?.();
+    } catch {
+      setError("保存結果を確認できませんでした。再度登録する前に登録済みかご確認ください。");
+    } finally {
+      saving.current = false;
+      setBusy(false);
+    }
   };
 
   return (

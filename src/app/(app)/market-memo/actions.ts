@@ -154,13 +154,13 @@ export async function deleteMarketPriceAction(profileId: string, id: string): Pr
 }
 
 /** 「この価格で購入」: 購入日・店舗・価格・状態を引き継いで購入済みの記録を作る（1つの価格記録からは1回だけ）。購入後も価格の履歴・カードは残る */
-export async function buyMarketFromPriceAction(profileId: string, priceId: string, purchasedOn: string): Promise<R<{ purchaseId: string }>> {
-  if (!uuid.safeParse(profileId).success || !uuid.safeParse(priceId).success || !/^\d{4}-\d{2}-\d{2}$/.test(purchasedOn)) return fail("リクエストが不正です");
+export async function buyMarketFromPriceAction(profileId: string, priceId: string): Promise<R<{ purchaseId: string }>> {
+  if (!uuid.safeParse(profileId).success || !uuid.safeParse(priceId).success) return fail("リクエストが不正です");
   const db = await ctx();
   if (!db) return fail("ログインが必要です");
-  const { data: rec } = await any(db).from("market_prices").select("id").eq("id", priceId).maybeSingle();
+  const { data: rec } = await any(db).from("market_prices").select("surveyed_on").eq("id", priceId).maybeSingle();
   if (!rec) return fail("対象が見つかりません");
-  const { data, error } = await any(db).rpc("market_buy_from_price_tx", { p_price: priceId, p_purchased_on: purchasedOn, p_profile: profileId });
+  const { data, error } = await any(db).rpc("market_buy_from_price_tx", { p_price: priceId, p_purchased_on: rec.surveyed_on, p_profile: profileId });
   if (error) return fail(error.code === "23505" ? "この価格の記録からは、すでに購入済みです" : mapError(error));
   return { ok: true, purchaseId: data as string };
 }
