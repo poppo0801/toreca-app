@@ -4452,6 +4452,126 @@ export type Database = {
           },
         ]
       }
+      muse_api_tokens: {
+        Row: {
+          created_at: string
+          created_by: string | null
+          expires_at: string | null
+          household_id: string
+          id: string
+          label: string
+          last_used_at: string | null
+          revoked_at: string | null
+          scopes: string[]
+          token_hash: string
+        }
+        Insert: {
+          created_at?: string
+          created_by?: string | null
+          expires_at?: string | null
+          household_id: string
+          id?: string
+          label: string
+          last_used_at?: string | null
+          revoked_at?: string | null
+          scopes?: string[]
+          token_hash: string
+        }
+        Update: {
+          created_at?: string
+          created_by?: string | null
+          expires_at?: string | null
+          household_id?: string
+          id?: string
+          label?: string
+          last_used_at?: string | null
+          revoked_at?: string | null
+          scopes?: string[]
+          token_hash?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "muse_api_tokens_household_id_fkey"
+            columns: ["household_id"]
+            isOneToOne: false
+            referencedRelation: "households"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      muse_intake_batches: {
+        Row: {
+          batch_id: string
+          created_at: string
+          household_id: string
+          id: string
+          idempotency_key: string
+          request_hash: string
+          result_summary: Json
+        }
+        Insert: {
+          batch_id: string
+          created_at?: string
+          household_id: string
+          id?: string
+          idempotency_key: string
+          request_hash: string
+          result_summary?: Json
+        }
+        Update: {
+          batch_id?: string
+          created_at?: string
+          household_id?: string
+          id?: string
+          idempotency_key?: string
+          request_hash?: string
+          result_summary?: Json
+        }
+        Relationships: [
+          {
+            foreignKeyName: "muse_intake_batches_household_id_fkey"
+            columns: ["household_id"]
+            isOneToOne: false
+            referencedRelation: "households"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      muse_intake_settings: {
+        Row: {
+          auto_register_enabled: boolean
+          household_id: string
+          intake_enabled: boolean
+          stage: string
+          updated_at: string
+          updated_by: string | null
+        }
+        Insert: {
+          auto_register_enabled?: boolean
+          household_id: string
+          intake_enabled?: boolean
+          stage?: string
+          updated_at?: string
+          updated_by?: string | null
+        }
+        Update: {
+          auto_register_enabled?: boolean
+          household_id?: string
+          intake_enabled?: boolean
+          stage?: string
+          updated_at?: string
+          updated_by?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "muse_intake_settings_household_id_fkey"
+            columns: ["household_id"]
+            isOneToOne: true
+            referencedRelation: "households"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       notification_cron_calls: {
         Row: {
           called_at: string
