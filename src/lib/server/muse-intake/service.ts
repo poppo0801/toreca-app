@@ -4,7 +4,8 @@
  * 読み取りは索引経由の点検索のみ（dedupe_key の unique、proposal_key の現行版 unique、(household_id, idempotency_key) の unique）。一覧走査をしない。
  */
 import type { Db } from "@/lib/server/lottery-service";
-import { assessItem, dispositionOf, mergeHeldReasons, type UrlStatus } from "./sufficiency";
+import { RouteContext, routeItem, type Route } from "./register";
+import { assessItem, mergeHeldReasons, type UrlStatus } from "./sufficiency";
 import { dedupeKeyOf, inputHashOf, proposalKeyOf, requestHashOf, validateEnvelope, validateItem, type Reason, type ValidItem } from "./validate";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- 新しい表は生成型に無い場合がある
@@ -58,9 +59,19 @@ async function resolveCandidate(db: Db, householdId: string, i: ValidItem): Prom
   return null;
 }
 
-interface ItemResult { status: "accepted" | "unchanged" | "superseded" | Rej; route: keyof RegistrationCounts | null }
+interface ItemResult { status: "accepted" | "unchanged" | "superseded" | Rej; route: Route | null }
 
-async function processItem(db: Db, householdId: string, i: ValidItem, now: Date): Promise<ItemResult> {
+/** 振り分けの失敗は提案の受付結果に影響させない（保留として扱い、次の再送で再試行できる） */
+const safeRoute = async (...a: Parameters<typeof routeItem>): Promise<Route | null> => {
+  try {
+    return await routeItem(...a);
+  } catch {
+    return "held";
+  }
+};
+
+async function processItem(ctx: RouteContext, i: ValidItem): Promise<ItemResult> {
+  const { db, householdId, now } = ctx;
   const candidateId = await resolveCandidate(db, householdId, i);
   if (!candidateId) return { status: "candidate_failed", route: null };
   const key = proposalKeyOf(candidateId, i);
@@ -72,7 +83,7 @@ async function processItem(db: Db, householdId: string, i: ValidItem, now: Date)
   const urlStatus: UrlStatus = urls.length ? "url_from_item" : "url_missing";
   // I3: クライアント申告（decision）だけでは本登録しない。サーバーが根拠・一次情報・日時の整合を再検証する
   const assessment = assessItem(i, urlStatus, now);
-  if (c && c.input_hash === hash) return { status: "unchanged", route: await routeItem(db, householdId, i, assessment) };
+  if (c && c.input_hash === hash) return { status: "unchanged", route: await safeRoute(ctx, i, assessment, { candidateId, key, proposalId: c.id, version: c.version }) };
   const row = {
     household_id: householdId,
     candidate_id: candidateId,
@@ -99,16 +110,11 @@ async function processItem(db: Db, householdId: string, i: ValidItem, now: Date)
   };
   const rp = await db.rpc("registration_proposal_replace" as never, { p_old: c?.id ?? null, p_row: row } as never);
   if ((rp as { error: unknown }).error) return { status: "storage_failed", route: null };
-  return { status: c ? "superseded" : "accepted", route: await routeItem(db, householdId, i, assessment) };
+  const newId = (rp as { data: string | null }).data;
+  if (!newId) return { status: "storage_failed", route: null };
+  return { status: c ? "superseded" : "accepted", route: await safeRoute(ctx, i, assessment, { candidateId, key, proposalId: newId, version: row.version }) };
 }
 
-/** 振り分け（I3骨格）: 十分な案件の本登録は次の工程で接続する。いまは「保留」に数える */
-async function routeItem(_db: Db, _householdId: string, i: ValidItem, a: ReturnType<typeof assessItem>): Promise<keyof RegistrationCounts | null> {
-  const d = dispositionOf(i.decision, a);
-  if (d === "not_applicable") return null;
-  if (d === "provisional") return "provisional";
-  return "held";
-}
 
 const countSince = async (db: Db, householdId: string, tokenId: string, since: Date): Promise<number> => {
   const r = await t(db, "muse_intake_batches").select("id", { count: "exact", head: true }).eq("household_id", householdId).eq("result_summary->>token_id", tokenId).gte("created_at", since.toISOString());
@@ -134,6 +140,7 @@ export async function processBatch(db: Db, a: { householdId: string; tokenId: st
   if ((await countSince(db, a.householdId, a.tokenId, new Date(a.now.getTime() - 60_000))) >= RATE_PER_MINUTE) return { kind: "error", status: 429, code: "rate_limited", message: "1分あたりの受付回数の上限です", retryAfter: 60 };
   if ((await countSince(db, a.householdId, a.tokenId, new Date(a.now.getTime() - 86_400_000))) >= RATE_PER_DAY) return { kind: "error", status: 429, code: "rate_limited", message: "1日あたりの受付回数の上限です", retryAfter: 3600 };
 
+  const ctx = new RouteContext(db, a.householdId, a.now);
   const summary: Summary = { accepted: 0, unchanged: 0, superseded: 0, rejected: [], registration: emptyRegistration() };
   for (let idx = 0; idx < env.items.length; idx++) {
     const v = validateItem(env.items[idx]);
@@ -143,7 +150,7 @@ export async function processBatch(db: Db, a: { householdId: string; tokenId: st
     }
     let r: ItemResult;
     try {
-      r = await processItem(db, a.householdId, v.item, a.now);
+      r = await processItem(ctx, v.item);
     } catch {
       r = { status: "storage_failed", route: null };
     }
