@@ -30,7 +30,8 @@ export async function enrichFromListings(deps: CollectDeps, opts: { max: number 
     .eq("draft->queued->>kind", "web_page")
     .not("draft->queued->>context", "is", null)
     .or("draft->queued->>cardChecked.is.null,draft->queued->>cardChecked.neq.true")
-    .or("draft->queued->card.is.null,draft->queued->fields.is.null")
+    // JS の `!q.card || !q.fields` と同じ範囲にする（->> は JSON null を SQL NULL にする。空文字・false・0 も「無い」扱い）
+    .or("draft->queued->>card.is.null,draft->queued->>card.eq.,draft->queued->>card.eq.false,draft->queued->>card.eq.0,draft->queued->>fields.is.null,draft->queued->>fields.eq.,draft->queued->>fields.eq.false,draft->queued->>fields.eq.0")
     .or("triage.eq.auto_retry,and(triage.eq.manual,manual_state.eq.open)")
     .limit(300);
   if (!light || light.length === 0) return out;
