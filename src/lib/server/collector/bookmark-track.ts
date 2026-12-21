@@ -60,11 +60,18 @@ export async function refreshBookmarkStates(db: Db, householdId: string, now: Da
   const rows = ((data ?? []) as Row[]).filter((r) => !isTerminal(r.state));
   if (rows.length === 0) return 0;
   const keys = rows.map((r) => `x:${r.post_id}`);
-  const { data: cands } = await raw(db, "collection_candidates")
-    .select("id,dedupe_key,status,job_state,fail_kind,lottery_id,triage,manual_state,due_at,draft,last_error,reasons")
-    .eq("household_id", householdId)
-    .in("dedupe_key", keys);
-  const byKey = new Map<string, CandRow>(((cands ?? []) as CandRow[]).map((c) => [c.dedupe_key, c]));
+  // E2: 候補の draft 全体は読まない。状態の導出に使う draft.input の受付期限（applyPeriods・applyDeadline）だけをJSONパスで取る。IN(...) は100件単位
+  const byKey = new Map<string, CandRow>();
+  for (let i = 0; i < keys.length; i += 100) {
+    const { data: cands } = await raw(db, "collection_candidates")
+      .select("id,dedupe_key,status,job_state,fail_kind,lottery_id,triage,manual_state,due_at,last_error,reasons,apply_periods:draft->input->applyPeriods,apply_deadline:draft->input->applyDeadline")
+      .eq("household_id", householdId)
+      .in("dedupe_key", keys.slice(i, i + 100));
+    for (const c of (cands ?? []) as (Omit<CandRow, "draft"> & { apply_periods?: unknown; apply_deadline?: unknown })[]) {
+      const { apply_periods, apply_deadline, ...rest } = c;
+      byKey.set(c.dedupe_key, { ...rest, draft: { input: { applyPeriods: apply_periods ?? undefined, applyDeadline: apply_deadline ?? undefined } } });
+    }
+  }
   // 候補が無い投稿: 登録済みの抽選の情報元URLにあれば「既存抽選と統合済み」。優先収集メモ（追跡）にあれば「情報不足・追加調査中」
   const need = rows.filter((r) => !byKey.has(`x:${r.post_id}`));
   const inLottery = new Set<string>();
