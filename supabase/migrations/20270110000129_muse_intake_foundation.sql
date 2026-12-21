@@ -48,7 +48,9 @@ create table public.muse_intake_settings (
   auto_register_enabled boolean not null default false,
   stage text not null default 'proposals_only' check (stage in ('proposals_only', 'auto_register')),
   updated_at timestamptz not null default now(),
-  updated_by uuid references auth.users (id) on delete set null
+  updated_by uuid references auth.users (id) on delete set null,
+  -- 不整合な設定を防ぐ: 自動本登録ONは段階 auto_register のときだけ
+  constraint muse_intake_settings_auto_requires_stage check (not auto_register_enabled or stage = 'auto_register')
 );
 create trigger muse_intake_settings_touch before update on public.muse_intake_settings
   for each row execute function public.touch_updated_at();
