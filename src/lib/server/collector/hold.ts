@@ -33,7 +33,7 @@ export async function runHoldPass(deps: CollectDeps, opts: { max: number; timeLe
   // NEW_AI_LAUNCH: 新方式が判断の主体のときは、旧方式の保留の見直し（受付終了の除外・再評価での登録）をしない
   if (!legacyMayDecide(deps.decisionEngine ?? (await loadDecisionEngine(db, householdId)).engine)) return out;
   const nowIso = now.toISOString();
-  const base = () => db.from("collection_candidates").select("id,source_url,dedupe_key,reasons,due_at,hold_count,page_hash,draft,last_checked_at,triage,ai_calls,x_post_id,fail_kind,memo_id").eq("household_id", householdId).eq("job_state", "review").eq("status", "pending").eq("kind", "new");
+  const base = () => db.from("collection_candidates").select("id,source_url,dedupe_key,reasons,due_at,hold_count,ai_calls,x_post_id,fail_kind,memo_id").eq("household_id", householdId).eq("job_state", "review").eq("status", "pending").eq("kind", "new");
   const [due, legacy] = await Promise.all([base().eq("triage", "auto_retry").lte("next_run_at", nowIso).order("due_at", { ascending: true, nullsFirst: false }).limit(opts.max), base().is("triage", null).limit(Math.max(0, Math.floor(opts.max / 2)))]);
   const rows = [...(due.data ?? []), ...(legacy.data ?? [])];
   if (rows.length === 0) return out;
@@ -44,15 +44,23 @@ export async function runHoldPass(deps: CollectDeps, opts: { max: number; timeLe
   await runReevaluation(deps, { execute: true, aiMax: 0, ids, budgetMs: Math.max(8_000, opts.timeLeft() - 4_000) }).catch(() => undefined);
 
   // 1b) X投稿の添付画像を取得し直して再解析（画像が未取得だったものだけ、少数。X API・AIは月額予算の範囲内）
-  const imgIds = rows
-    .filter((r) => needsImageRetry({ isX: !!r.x_post_id || r.dedupe_key.startsWith("x:"), aiCalls: r.ai_calls ?? 0, holdCount: r.hold_count ?? 0, texts: [...(r.reasons ?? []), ...(((r.draft as { notices?: string[] } | null)?.notices) ?? [])] }))
+  // E2: 1回目の取得は draft を含まない軽い列のみ。draft.notices は、画像の再取得の前提（X投稿・解析回数・保留回数）を満たす行だけ、JSONの一部で取得する
+  const xCand = rows.filter((r) => (!!r.x_post_id || r.dedupe_key.startsWith("x:")) && (r.ai_calls ?? 0) <= 2 && (r.hold_count ?? 0) <= 1);
+  const notices = new Map<string, string[]>();
+  if (xCand.length > 0) {
+    const { data: nd } = await db.from("collection_candidates").select("id,notices:draft->notices").in("id", xCand.map((r) => r.id));
+    for (const r of (nd ?? []) as unknown as { id: string; notices: string[] | null }[]) notices.set(r.id, Array.isArray(r.notices) ? r.notices : []);
+  }
+  const imgIds = xCand
+    .filter((r) => needsImageRetry({ isX: true, aiCalls: r.ai_calls ?? 0, holdCount: r.hold_count ?? 0, texts: [...(r.reasons ?? []), ...(notices.get(r.id) ?? [])] }))
     .slice(0, 2)
     .map((r) => r.id);
   if (imgIds.length > 0 && opts.timeLeft() > 20_000) await runReevaluation(deps, { execute: true, aiMax: imgIds.length, classes: ["C"], ids: imgIds, budgetMs: Math.max(10_000, opts.timeLeft() - 4_000) }).catch(() => undefined);
 
   // 2) 取得元の再確認（無料）。本文が変わったときだけ再解析待ちへ
-  const still = (await db.from("collection_candidates").select("id,source_url,dedupe_key,reasons,due_at,hold_count,page_hash,draft,triage,job_state,status,fail_kind,memo_id").in("id", ids)).data ?? [];
-  out.resolved = still.filter((r) => r.job_state !== "review" || r.status !== "pending").length;
+  // 2回目（再調査の後）は、まだ保留中の行だけ draft つきで読む（解決済みの行の draft は読まない）
+  const still = (await db.from("collection_candidates").select("id,source_url,dedupe_key,reasons,due_at,hold_count,page_hash,draft,triage,job_state,status,fail_kind,memo_id").in("id", ids).eq("job_state", "review").eq("status", "pending")).data ?? [];
+  out.resolved = ids.length - still.length;
   for (const c of still) {
     if (c.job_state !== "review" || c.status !== "pending") continue;
     let reanalyze = false;
