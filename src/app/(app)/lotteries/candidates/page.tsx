@@ -9,6 +9,8 @@ import { proposalPreviewEnabled, proposalShadowViewEnabled } from "@/lib/server/
 import { candidateConfirmEnabled } from "@/lib/server/proposals/confirm";
 import { draftOfOpportunities, opportunitiesOf, type OpportunityView } from "@/lib/server/proposals/candidate-view";
 import { loadProposals } from "@/lib/server/proposals/store";
+import { MuseHeldPanel } from "@/components/muse-held-panel";
+import { listMuseHeld, museReviewEnabled } from "@/lib/server/muse-intake/resolve";
 import { isSupabaseMode } from "@/lib/supabase/env";
 import { createClient } from "@/lib/supabase/server";
 
@@ -66,5 +68,7 @@ export default async function CandidatesPage({ searchParams }: { searchParams?: 
     const ids = new Set(c.opportunities.map((o) => o.proposalId));
     return [c.id, (proposals[c.id] ?? []).filter((p) => ids.has(p.id))];
   }));
-  return <CandidatesView candidates={candidates as unknown as CandidateView[]} proposals={visibleProposals} proposalPreview={preview} proposalShadow={shadowView} proposalConfirm={preview && candidateConfirmEnabled()} evalScope={evalScope} />;
+  // I5: Muse取込の保留・仮登録（既定OFF。軽い列・50件まで）
+  const museRows = museReviewEnabled() ? await listMuseHeld(db as never, hh.data.id, 50).catch(() => []) : [];
+  return <><MuseHeldPanel rows={museRows} /><CandidatesView candidates={candidates as unknown as CandidateView[]} proposals={visibleProposals} proposalPreview={preview} proposalShadow={shadowView} proposalConfirm={preview && candidateConfirmEnabled()} evalScope={evalScope} /></>;
 }

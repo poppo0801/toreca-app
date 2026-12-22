@@ -24,7 +24,8 @@ export interface ProposalRef { candidateId: string; key: string; proposalId: str
 /** 候補の draft.museAuto[proposal_key] に残す記録（登録主体は常に muse_auto） */
 export interface MuseAutoRecord {
   action: "registered" | "duplicate_skipped" | "cancelled" | "provisional" | "held";
-  by: "muse_auto";
+  /** 登録主体: Muse自動、または人の承認（I5・保留解消） */
+  by: "muse_auto" | "human_approved";
   at: string;
   proposalId: string;
   version: number;
@@ -188,10 +189,10 @@ export function buildInput(i: ValidItem, r: Resolved, now: Date): LotteryInput {
   };
 }
 
-type CandRow = { id: string; lottery_id: string | null; status: string; draft: Record<string, unknown> | null };
-const recordsOf = (c: CandRow): Record<string, MuseAutoRecord> => ((c.draft ?? {}) as { museAuto?: Record<string, MuseAutoRecord> }).museAuto ?? {};
+export type CandRow = { id: string; lottery_id: string | null; status: string; draft: Record<string, unknown> | null };
+export const recordsOf = (c: CandRow): Record<string, MuseAutoRecord> => ((c.draft ?? {}) as { museAuto?: Record<string, MuseAutoRecord> }).museAuto ?? {};
 
-async function writeRecord(db: Db, householdId: string, c: CandRow, key: string, rec: MuseAutoRecord, extra: Record<string, unknown> = {}): Promise<boolean> {
+export async function writeRecord(db: Db, householdId: string, c: CandRow, key: string, rec: MuseAutoRecord, extra: Record<string, unknown> = {}): Promise<boolean> {
   const draft = { ...(c.draft ?? {}), museAuto: { ...recordsOf(c), [key]: rec } };
   const { error } = await t(db, "collection_candidates").update({ draft, ...extra }).eq("household_id", householdId).eq("id", c.id);
   return !error;
@@ -229,6 +230,17 @@ export async function routeItem(ctx: RouteContext, i: ValidItem, a: Assessment, 
   }
 
   const input = buildInput(i, resolved, ctx.now);
+  return registerInput(ctx, cand, ref, input, { by: "muse_auto", reasons: ["sufficiency_passed", "primary_source_confirmed"], note: `Muse自動本登録（根拠: 提案 v${ref.version}）` });
+}
+
+/**
+ * 組み立て済みの登録入力を、既存の登録サービス（saveLottery）で1件だけ登録する共通部（I3の自動本登録・I5の人の承認が共有）。
+ * auto_dedupe_key が既存の抽選と一致すれば再登録せず「重複スキップ」として記録する。並行した登録は部分ユニーク索引で防ぐ。
+ */
+export async function registerInput(ctx: RouteContext, cand: CandRow, ref: ProposalRef, input: LotteryInput, o: { by: MuseAutoRecord["by"]; reasons: string[]; note: string }): Promise<Route> {
+  const { db, householdId } = ctx;
+  const nowIso = ctx.now.toISOString();
+  const base = { by: o.by, at: nowIso, proposalId: ref.proposalId, version: ref.version, verified: true };
   const key = autoDedupeKey(input);
   const skipDuplicate = async (lotteryId: string, reason: string): Promise<Route> => {
     await writeRecord(db, householdId, cand, ref.key, { ...base, action: "duplicate_skipped", lotteryId, reasons: [reason] }, { status: "duplicate", job_state: "completed", ...(cand.lottery_id ? {} : { lottery_id: lotteryId }), reasons: ["Muse取込: 既存の抽選と同じため再登録しませんでした"], resolved_at: nowIso, completed_at: nowIso });
@@ -251,8 +263,8 @@ export async function routeItem(ctx: RouteContext, i: ValidItem, a: Assessment, 
     const id = (ex.data as { id: string } | null)?.id;
     return id ? skipDuplicate(id, "dedupe_key_conflict") : "held";
   }
-  const rec: MuseAutoRecord = { ...base, action: "registered", lotteryId, reasons: ["sufficiency_passed", "primary_source_confirmed"] };
-  const extra = { status: "auto_registered", job_state: "completed", ...(cand.lottery_id ? {} : { lottery_id: lotteryId }), reasons: [`Muse自動本登録（根拠: 提案 v${ref.version}）`], resolved_at: nowIso, completed_at: nowIso };
+  const rec: MuseAutoRecord = { ...base, action: "registered", lotteryId, reasons: o.reasons };
+  const extra = { status: "auto_registered", job_state: "completed", ...(cand.lottery_id ? {} : { lottery_id: lotteryId }), reasons: [o.note], resolved_at: nowIso, completed_at: nowIso };
   // 紐付けの失敗は1回だけやり直す（抽選は保存済み。次回の再送は auto_dedupe_key で重複を検出する）
   if (!(await writeRecord(db, householdId, cand, ref.key, rec, extra))) await writeRecord(db, householdId, cand, ref.key, rec, extra);
   return "registered";
