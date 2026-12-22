@@ -49,7 +49,7 @@ export function MuseHeldPanel({ rows }: { rows: MuseHeldRow[] }) {
           {open.match.candidateLotteryId || open.match.dedupeKeyLotteryId ? (
             <p className="text-xs text-danger" data-testid="muse-held-match">登録済みの抽選と一致しています（{open.match.candidateLotteryId ? "候補に紐付け済み" : "重複キー一致"}）。承認しても再登録されません。</p>
           ) : null}
-          <p className="text-xs">保留理由: {open.heldReasons.length ? open.heldReasons.join("、") : "なし"}</p>
+          <p className="text-xs">保留理由: {open.heldReasons.length ? open.heldReasons.join("、") : "検査は通過（自動本登録の停止中・複数商品など。理由コードなし）"}</p>
           <ul className="space-y-1">
             {open.fields.map((f) => (
               <li key={f.key} className="text-xs">
