@@ -1,6 +1,6 @@
 "use server";
 
-import { loadUserReviewCandidates } from "@/lib/server/collector/user-review-candidates";
+import { countUserReviewCandidates } from "@/lib/server/collector/user-review-candidates";
 import { proposalPreviewEnabled, proposalShadowViewEnabled } from "@/lib/server/proposals/flag";
 import { isSupabaseMode } from "@/lib/supabase/env";
 import { createClient } from "@/lib/supabase/server";
@@ -12,8 +12,7 @@ export async function reviewCandidateCountAction(): Promise<number> {
     const db = await createClient();
     const { data: auth } = await db.auth.getUser();
     if (!auth.user) return 0;
-    const rows = await loadUserReviewCandidates(db, new Date(), proposalPreviewEnabled() || proposalShadowViewEnabled());
-    return rows.length;
+    return await countUserReviewCandidates(db, new Date(), proposalPreviewEnabled() || proposalShadowViewEnabled());
   } catch {
     return 0;
   }
