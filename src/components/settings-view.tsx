@@ -46,6 +46,7 @@ export function SettingsView() {
             <MenuLink href="/settings/lottery-data" title="抽選データ管理" testId="menu-lottery-data" />
             <MenuLink href="/settings/collection" title="抽選情報の自動収集" testId="menu-collection" />
             <MenuLink href="/settings/x-link" title="Xアカウント連携" testId="menu-x-link" />
+            {profile.isAdmin === true && <MenuLink href="/settings/muse" title="Muse取込（トークン・スイッチ）" testId="menu-muse" />}
             <MenuLink href="/settings/rules" title="応募ルール・スルー" testId="menu-rules" />
           </>
         ) : (
