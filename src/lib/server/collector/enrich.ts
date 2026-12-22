@@ -19,14 +19,30 @@ export async function enrichFromListings(deps: CollectDeps, opts: { max: number 
   const out = { checked: 0, enriched: 0 };
   // NEW_AI_LAUNCH: 新方式が判断の主体のときは、旧方式の一覧の表示による既存への結び付けをしない
   if (!legacyMayDecide(deps.decisionEngine ?? (await loadDecisionEngine(db, householdId)).engine)) return out;
-  const { data: rows } = await db
+  // E2: 1回目は draft を読まず、JSONの一部（queued の種別・検査済み印・補完済みか）で絞る（draft 全体は対象が残ったときだけ読む）
+  const { data: light } = await db
     .from("collection_candidates")
-    .select("id,source_id,source_url,draft,triage,manual_state,job_state,status")
+    .select("id")
     .eq("household_id", householdId)
     .in("status", ["pending", "failed"])
     .eq("kind", "new")
     .in("job_state", ["review", "failed"])
+    .eq("draft->queued->>kind", "web_page")
+    .not("draft->queued->>context", "is", null)
+    .or("draft->queued->>cardChecked.is.null,draft->queued->>cardChecked.neq.true")
+    // JS の `!q.card || !q.fields` と同じ範囲にする（->> は JSON null を SQL NULL にする。空文字・false・0 も「無い」扱い）
+    .or("draft->queued->>card.is.null,draft->queued->>card.eq.,draft->queued->>card.eq.false,draft->queued->>card.eq.0,draft->queued->>fields.is.null,draft->queued->>fields.eq.,draft->queued->>fields.eq.false,draft->queued->>fields.eq.0")
+    .or("triage.eq.auto_retry,and(triage.eq.manual,manual_state.eq.open)")
     .limit(300);
+  if (!light || light.length === 0) return out;
+  const { data: rows } = await db
+    .from("collection_candidates")
+    .select("id,source_id,source_url,draft,triage,manual_state,job_state,status")
+    .in(
+      "id",
+      light.map((r) => r.id),
+    );
+  // 絞り込みの結果を、従来と同じ条件で再確認する（補完ロジックは変えない）
   const need = (rows ?? []).filter((r) => {
     const q = (r.draft as { queued?: { card?: string; cardChecked?: boolean; viaList?: boolean; kind?: string; context?: string; fields?: unknown } } | null)?.queued;
     return !!q && q.kind === "web_page" && (!q.card || !q.fields) && !q.cardChecked && !!q.context && (r.triage === "auto_retry" || (r.triage === "manual" && r.manual_state === "open"));

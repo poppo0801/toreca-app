@@ -241,11 +241,11 @@ export async function repairQueue(db: Db, now: Date): Promise<number> {
   const hh = ((await table(db, "shadow_settings").select("household_id").eq("enabled", true).limit(5)).data ?? []) as { household_id: string }[];
   for (const { household_id: hid } of hh) {
     if ((await loadDecisionEngine(db, hid).catch(() => null))?.engine !== "new") continue;
-    const cs = ((await table(db, "collection_candidates").select("id,last_good,draft").eq("household_id", hid).eq("status", "pending").order("fetched_at", { ascending: false }).limit(REPAIR_LIMIT)).data ?? []) as { id: string; last_good: unknown; draft: unknown }[];
+    const cs = ((await table(db, "collection_candidates").select("id,ev:last_good->evidence").eq("household_id", hid).eq("status", "pending").order("fetched_at", { ascending: false }).limit(REPAIR_LIMIT)).data ?? []) as { id: string; ev: unknown }[]; // E2: draft は使わないので読まない。last_good は証拠（evidence）の部分だけ（evidenceFromLastGood が読むのは evidence のみ）
     if (!cs.length) continue;
     const js = ((await table(db, "shadow_jobs").select("id,candidate_id,evidence_hash,status,skip_reason").eq("household_id", hid).in("candidate_id", cs.map((c) => c.id)).limit(1000)).data ?? []) as { id: string; candidate_id: string; evidence_hash: string; status: string; skip_reason: string | null }[];
     for (const c of cs) {
-      const ev = evidenceFromLastGood(c.last_good);
+      const ev = evidenceFromLastGood({ evidence: c.ev });
       const hash = shadowJobHash(ev);
       if (!ev || !hash) continue;
       const mine = js.filter((j) => j.candidate_id === c.id && jobEvidenceRelation(j.evidence_hash, ev) === "same");
