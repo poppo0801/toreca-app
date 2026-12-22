@@ -465,6 +465,29 @@ function mapLottery(l: Database["public"]["Tables"]["lotteries"]["Row"], items: 
 }
 
 /**
+ * loadAppData が lotteries から読む列（mapLottery が使う列だけ）。
+ * 読まない列: merged_sources（統合した情報元の元データ。大きい内部データ）・auto_dedupe_key・import_key・exclusion_reason_*・
+ * confirmed_by_profile_id・updated_by_profile_id・cautions_updated_at・household_id・archived_at（絞り込みはサーバー側で行う）。
+ * 列が無いDB（未適用）で失敗したときは "*" で取り直す（Egress削減E3。表示内容は変えない）。
+ */
+export const LOTTERY_APPDATA_COLS = [
+  "id", "bulk_group_id", "campaign_id", "chain_id", "store_id", "multi_mode",
+  "apply_start_precision", "apply_start_date", "apply_start_at",
+  "apply_deadline_precision", "apply_deadline_date", "apply_deadline_at",
+  "result_precision", "result_date", "result_at", "result_end_date",
+  "procedure_start_precision", "procedure_start_date", "procedure_start_at",
+  "procedure_deadline_precision", "procedure_deadline_date", "procedure_deadline_at", "procedure_split",
+  "receive_start_precision", "receive_start_date", "receive_start_at",
+  "receive_deadline_precision", "receive_deadline_date", "receive_deadline_at",
+  "lottery_kind", "valid_until_date", "receive_method", "apply_method", "conditions_text", "verification_text",
+  "announcement_method", "announcement_methods", "announcement_target", "announcement_inferred", "announcement_url",
+  "requirement_tags", "requirement_logic", "requirement_details", "source_urls", "event_state",
+  "limit_basis", "limit_max_count", "source_kind", "registration_path", "confirmed_at", "is_new", "memo",
+  "box_shrink_hint", "store_mode", "lottery_form", "lottery_form_source", "selectable_stores",
+  "created_at", "updated_at", "unconfirmed_fields", "cautions", "confidence", "update_history",
+].join(",");
+
+/**
  * 世帯の全データを読み込む。householdId を指定すると、その世帯だけに絞る
  * （service_role で複数世帯を扱う通知ジョブ用。通常のユーザー接続はRLSで自世帯のみ）。
  */
@@ -474,6 +497,14 @@ export async function loadAppData(db: Db, householdId?: string): Promise<AppData
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const q = (db as any).from(table).select("*");
     return householdId ? q.eq("household_id", householdId) : q;
+  };
+  const selLotteries = async (cols: string) => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let q = (db as any).from("lotteries").select(cols);
+    if (householdId) q = q.eq("household_id", householdId);
+    const r = await q.is("archived_at", null).limit(5000);
+    if (r.error && cols !== "*") return selLotteries("*"); // 列の不一致なら従来どおり全列で取り直す
+    return r;
   };
   // 主要なテーブルの取得と同時に、設定・開封実績・標準画像も並行して取得する（以前は主要テーブルの後に順番に取得していた＝往復が3段増えていた。Stage 7O）
   const optionalP = loadOptional(db, householdId);
@@ -503,7 +534,7 @@ export async function loadAppData(db: Db, householdId?: string): Promise<AppData
     sel("identities"),
     sel("service_accounts"),
     sel("campaigns"),
-    sel("lotteries").is("archived_at", null).limit(5000),
+    selLotteries(LOTTERY_APPDATA_COLS),
     sel("lottery_items").limit(20000),
     sel("lottery_management").limit(5000),
     sel("applications").limit(20000),
