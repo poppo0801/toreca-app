@@ -11,12 +11,15 @@ import { autoDedupeKey } from "@/lib/lottery-dedupe-key";
 import { isAdminProfile } from "@/lib/server/collector/admin-guard";
 import type { Db } from "@/lib/server/lottery-service";
 import { FIELD_KEYS } from "@/lib/judgment/xsource/lottery-fields";
-import { MAX_EDIT_CHARS, MAX_EDIT_FIELDS } from "@/lib/server/proposals/review";
 import { buildInput, recordsOf, registerInput, resolveMasters, RouteContext, type CandRow, type MuseAutoRecord } from "./register";
 import type { MuseField, ValidItem } from "./validate";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- 新しい表・列は生成型に無い場合がある
 const t = (db: Db, name: string): any => (db as unknown as { from: (n: string) => unknown }).from(name);
+
+// 既存レビュー（proposals/review）と同じ上限。その部品の入口は静的テストで固定されているため、依存せず複製する
+const MAX_EDIT_FIELDS = 30;
+const MAX_EDIT_CHARS = 400;
 
 /** Muse由来の提案の識別（server/muse-intake/service.ts が保存する値） */
 export const MUSE_MODEL_ID = "muse";
@@ -114,7 +117,7 @@ export async function loadMuseDetail(db: Db, householdId: string, proposalId: st
     dedupeKeyLotteryId = null; // 照合できないときは未照合（登録時にも再確認する）
   }
   return {
-    proposalId: p.id, candidateId: p.candidate_id, key: p.proposal_key, version: p.version, decision: p.decision, verified: p.verified, heldReasons: p.held_reasons ?? [], itemLabel: p.item_label, judgedAt: p.judged_at,
+    proposalId: p.id, candidateId: p.candidate_id, key: p.proposal_key, version: p.version, decision: p.decision, verified: p.verified, heldReasons: [...new Set([...(p.held_reasons ?? []), ...(rec?.reasons ?? [])])], itemLabel: p.item_label, judgedAt: p.judged_at,
     lotteryId: cand?.lottery_id ?? null, doneAction: rec?.action ?? null, sourceUrls: p.source_urls ?? [],
     fields: Object.entries(p.fields ?? {}).filter(([k]) => !k.startsWith("_")).map(([k, f]) => ({ key: k, value: f.value ?? null, basis: f.basis, quote: f.quote ?? null, evidenceUrl: f.evidence_url ?? null })),
     unknowns: p.unknowns ?? [],
