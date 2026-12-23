@@ -1,7 +1,8 @@
 /**
  * I2/I3: Muse取込の受付（バッチ処理）と振り分け。
  * 書き込み先: collection_candidates（Muse由来候補の作成のみ）・registration_proposals（registration_proposal_replace 経由）・muse_intake_batches。
- * 読み取りは索引経由の点検索のみ（dedupe_key の unique、proposal_key の現行版 unique、(household_id, idempotency_key) の unique）。一覧走査をしない。
+ * 読み取りは、候補・提案・冪等キーは索引経由の点検索（dedupe_key の unique、proposal_key の現行版 unique、(household_id, idempotency_key) の unique）。
+ * 例外: 名称解決のための世帯のマスター（系列・商品と別名）は全件読み（バッチごと・種別ごとに最大1回。必要になった種別だけ。register.ts の RouteContext）。表記揺れ・前方一致の判定が全マスターとの照合を要するため。
  */
 import type { Db } from "@/lib/server/lottery-service";
 import { RouteContext, routeItem, type Route } from "./register";
