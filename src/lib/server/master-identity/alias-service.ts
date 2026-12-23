@@ -15,32 +15,47 @@ import type { Db } from "@/lib/server/lottery-service";
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- 新しい列・表は生成型に含まれない
 const any = (db: Db) => db as any;
 
-export async function loadMasterEntries(db: Db, householdId: string, kind: MasterKind): Promise<MasterEntry[]> {
-  if (kind === "chain") {
-    const [c, a] = await Promise.all([
-      any(db).from("chains").select("id,name,archived_at,is_provisional").eq("household_id", householdId).limit(5000),
-      any(db).from("chain_aliases").select("chain_id,alias,status,source").eq("household_id", householdId).limit(20000),
-    ]);
-    const al = (a.data ?? []) as { chain_id: string; alias: string; status: "confirmed" | "inferred" | null; source: string | null }[];
-    return ((c.data ?? []) as { id: string; name: string; archived_at: string | null; is_provisional: boolean }[]).map((m) => ({
-      id: m.id,
-      name: m.name,
-      archived: !!m.archived_at,
-      provisional: m.is_provisional,
-      aliases: al.filter((x) => x.chain_id === m.id).map((x) => ({ text: x.alias, status: x.status ?? "confirmed", source: x.source ?? "legacy" })),
-    }));
+/** 1回の読みの行数（PostgREST の上限以下）。これを超える世帯でも、ページ送りで全件を読む（黙って切り捨てない） */
+export const MASTER_PAGE_SIZE = 1000;
+
+/** 世帯の行を id 順にページ送りで全件読む（取りこぼしを避けるため id で安定した順序にする） */
+async function readAll<T>(db: Db, table: string, columns: string, householdId: string, idColumn: string): Promise<T[]> {
+  const out: T[] = [];
+  for (let from = 0; ; from += MASTER_PAGE_SIZE) {
+    const { data, error } = await any(db).from(table).select(columns).eq("household_id", householdId).order(idColumn, { ascending: true }).range(from, from + MASTER_PAGE_SIZE - 1);
+    if (error) break; // 従来どおり、読めなかった分は空として扱う
+    const rows = (data ?? []) as T[];
+    out.push(...rows);
+    if (rows.length < MASTER_PAGE_SIZE) break;
   }
-  const [p, a] = await Promise.all([
-    any(db).from("products").select("id,official_name,archived_at,is_provisional").eq("household_id", householdId).limit(5000),
-    any(db).from("product_aliases").select("product_id,alias,status,source").eq("household_id", householdId).limit(20000),
+  return out;
+}
+
+/**
+ * 世帯のマスター（正式名＋別名）を全件読む。名称解決（表記揺れ・前方一致・複合名称）は全マスターとの照合が前提のため、
+ * 必要な名前だけを引く点検索には置き換えない（判定が変わる）。キャッシュも世帯をまたぐ古い読みで重複登録を招くため持たない。
+ * 呼び出し側（Muse取込）はバッチごとに種別あたり1回だけ読む。
+ */
+export async function loadMasterEntries(db: Db, householdId: string, kind: MasterKind): Promise<MasterEntry[]> {
+  const chain = kind === "chain";
+  const [masters, aliases] = await Promise.all([
+    readAll<{ id: string; name?: string; official_name?: string; archived_at: string | null; is_provisional: boolean }>(db, chain ? "chains" : "products", chain ? "id,name,archived_at,is_provisional" : "id,official_name,archived_at,is_provisional", householdId, "id"),
+    readAll<Record<string, string | null>>(db, chain ? "chain_aliases" : "product_aliases", chain ? "id,chain_id,alias,status,source" : "id,product_id,alias,status,source", householdId, "id"),
   ]);
-  const al = (a.data ?? []) as { product_id: string; alias: string; status: "confirmed" | "inferred" | null; source: string | null }[];
-  return ((p.data ?? []) as { id: string; official_name: string; archived_at: string | null; is_provisional: boolean }[]).map((m) => ({
+  const fk = chain ? "chain_id" : "product_id";
+  const byMaster = new Map<string, MasterEntry["aliases"]>();
+  for (const x of aliases) {
+    const key = x[fk] as string;
+    const list = byMaster.get(key) ?? [];
+    list.push({ text: x.alias as string, status: (x.status as "confirmed" | "inferred" | null) ?? "confirmed", source: x.source ?? "legacy" });
+    byMaster.set(key, list);
+  }
+  return masters.map((m) => ({
     id: m.id,
-    name: m.official_name,
+    name: (chain ? m.name : m.official_name) as string,
     archived: !!m.archived_at,
     provisional: m.is_provisional,
-    aliases: al.filter((x) => x.product_id === m.id).map((x) => ({ text: x.alias, status: x.status ?? "confirmed", source: x.source ?? "legacy" })),
+    aliases: byMaster.get(m.id) ?? [],
   }));
 }
 
