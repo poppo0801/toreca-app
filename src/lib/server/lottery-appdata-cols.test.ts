@@ -1,14 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { LOTTERY_APPDATA_COLS, loadAppData, type Db } from "./lottery-service";
+import { AUDIT_APPDATA_COLS, LOTTERY_APPDATA_COLS, loadAppData, type Db } from "./lottery-service";
 
 /** 疑似DB: テーブルごとの select 文字列を記録する。lotteries は failFirst のとき最初の列指定だけエラーにする */
 function fakeDb(failFirstLotteries: boolean) {
   const lotterySelects: string[] = [];
+  const auditSelects: string[] = [];
   const db = {
     from(table: string) {
       let cols = "";
       const b: Record<string, unknown> = {};
       const result = () => {
+        if (table === "audit_logs") auditSelects.push(cols);
         if (table === "lotteries") {
           lotterySelects.push(cols);
           if (failFirstLotteries && cols !== "*") return { data: null, error: { code: "42703" } };
@@ -21,7 +23,7 @@ function fakeDb(failFirstLotteries: boolean) {
       return b;
     },
   } as unknown as Db;
-  return { db, lotterySelects };
+  return { db, lotterySelects, auditSelects };
 }
 
 describe("loadAppData の lotteries 列（Egress削減E3）", () => {
@@ -41,5 +43,18 @@ describe("loadAppData の lotteries 列（Egress削減E3）", () => {
     const { db, lotterySelects } = fakeDb(true);
     await expect(loadAppData(db, "h1")).resolves.toBeTruthy();
     expect(lotterySelects).toEqual([LOTTERY_APPDATA_COLS, "*"]);
+  });
+});
+
+describe("loadAppData の audit_logs 列（Egress削減E3）", () => {
+  it("before/after のJSON列を読まず、表示に使う列は含む", async () => {
+    const cols = AUDIT_APPDATA_COLS.split(",");
+    expect(cols).not.toContain("before_json");
+    expect(cols).not.toContain("after_json");
+    expect(cols).not.toContain("*");
+    expect(cols).toEqual(expect.arrayContaining(["id", "actor_profile_id", "occurred_at", "entity_type", "entity_id", "action"]));
+    const { db, auditSelects } = fakeDb(false);
+    await loadAppData(db, "h1");
+    expect(auditSelects).toEqual([AUDIT_APPDATA_COLS]);
   });
 });

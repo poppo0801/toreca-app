@@ -470,6 +470,13 @@ function mapLottery(l: Database["public"]["Tables"]["lotteries"]["Row"], items: 
  * confirmed_by_profile_id・updated_by_profile_id・cautions_updated_at・household_id・archived_at（絞り込みはサーバー側で行う）。
  * 列が無いDB（未適用）で失敗したときは "*" で取り直す（Egress削減E3。表示内容は変えない）。
  */
+/**
+ * loadAppData が audit_logs から読む列。before_json / after_json（変更前後のJSON）は読まない。
+ * 画面（操作履歴）は時刻・プロフィール・種別・操作名しか使わず、before/after を使うのはモック専用の undoDeclineAward だけ（Supabase 経路では未使用）。
+ * 読まない場合、AppData.audit の before/after は null になる。
+ */
+export const AUDIT_APPDATA_COLS = "id,actor_profile_id,occurred_at,entity_type,entity_id,action";
+
 export const LOTTERY_APPDATA_COLS = [
   "id", "bulk_group_id", "campaign_id", "chain_id", "store_id", "multi_mode",
   "apply_start_precision", "apply_start_date", "apply_start_at",
@@ -497,6 +504,14 @@ export async function loadAppData(db: Db, householdId?: string): Promise<AppData
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const q = (db as any).from(table).select("*");
     return householdId ? q.eq("household_id", householdId) : q;
+  };
+  const selAudit = async (cols: string) => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let q = (db as any).from("audit_logs").select(cols);
+    if (householdId) q = q.eq("household_id", householdId);
+    const r = await q.order("occurred_at", { ascending: false }).limit(50);
+    if (r.error && cols !== "*") return selAudit("*"); // 列の不一致なら従来どおり全列で取り直す
+    return r;
   };
   const selLotteries = async (cols: string) => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -542,7 +557,7 @@ export async function loadAppData(db: Db, householdId?: string): Promise<AppData
     sel("purchase_items").limit(50000),
     sel("skip_rules"),
     sel("skip_rule_exceptions"),
-    sel("audit_logs").order("occurred_at", { ascending: false }).limit(50),
+    selAudit(AUDIT_APPDATA_COLS),
     sel("application_rules"),
     sel("limit_exemptions"),
     sel("chain_requirements").is("archived_at", null),
@@ -761,8 +776,8 @@ export async function loadAppData(db: Db, householdId?: string): Promise<AppData
       entityType: a.entity_type,
       entityId: a.entity_id ?? "",
       action: a.action,
-      before: a.before_json,
-      after: a.after_json,
+      before: a.before_json ?? null,
+      after: a.after_json ?? null,
     })),
     battles,
     ...usage,
