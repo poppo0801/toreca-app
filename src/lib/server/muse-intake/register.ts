@@ -54,8 +54,15 @@ export async function loadAutoRegisterGate(db: Db, householdId: string, env: Rec
 export class RouteContext {
   private gate: Promise<AutoRegisterGate> | null = null;
   private masters: { chain?: Promise<MasterEntry[]>; product?: Promise<MasterEntry[]> } = {};
+  private profileRows: Promise<{ id: string; label: string }[]> | null = null;
   constructor(readonly db: Db, readonly householdId: string, readonly now: Date, private readonly env: Record<string, string | undefined> = process.env) {}
   autoGate = (): Promise<AutoRegisterGate> => (this.gate ??= loadAutoRegisterGate(this.db, this.householdId, this.env));
+  /** 応募者の解決用プロフィール（有効なもの・id と label のみ。バッチ内で1回） */
+  profiles = (): Promise<{ id: string; label: string }[]> =>
+    (this.profileRows ??= (async () => {
+      const r = await t(this.db, "profiles").select("id,label").eq("household_id", this.householdId).eq("active", true).limit(50);
+      return r.error ? [] : ((r.data ?? []) as { id: string; label: string }[]);
+    })());
   mastersOf = (kind: "chain" | "product"): Promise<MasterEntry[]> => (this.masters[kind] ??= loadMasterEntries(this.db, this.householdId, kind));
 }
 
