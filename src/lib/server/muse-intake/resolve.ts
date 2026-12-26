@@ -11,7 +11,7 @@ import { autoDedupeKey } from "@/lib/lottery-dedupe-key";
 import { isAdminProfile } from "@/lib/server/collector/admin-guard";
 import type { Db } from "@/lib/server/lottery-service";
 import { FIELD_KEYS } from "@/lib/judgment/xsource/lottery-fields";
-import { buildInput, recordsOf, registerInput, resolveMasters, RouteContext, type CandRow, type MuseAutoRecord } from "./register";
+import { buildInput, findRegisteredLottery, recordsOf, registerInput, resolveMasters, RouteContext, type CandRow, type MuseAutoRecord } from "./register";
 import type { MuseField, ValidItem } from "./validate";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- 新しい表・列は生成型に無い場合がある
@@ -73,7 +73,31 @@ export async function listMuseHeld(db: Db, householdId: string, limit = 50): Pro
     if (cand?.lottery_id && Object.keys(cand.muse_auto ?? {}).length === 0) continue;
     rows.push({ proposalId: x.id, candidateId: x.candidate_id, key: x.proposal_key, version: x.version, decision: x.decision, verified: x.verified, heldReasons: x.held_reasons ?? [], itemLabel: x.item_label, judgedAt: x.judged_at, brief: briefOf(x), lotteryId: cand?.lottery_id ?? null, doneAction: null });
   }
-  return rows;
+  return dropRegisteredMatches(db, householdId, rows);
+}
+
+/**
+ * 登録済みの抽選と一致する保留提案を、一覧から外す（既存の保留分も、再送や人の承認を待たずに次の表示で消える。読み取りのみ）。
+ * 同一URL・店舗別の案件（例: ドラゴンスター各店）は候補を共有するため、候補の lottery_id ではなく提案自身の auto_dedupe_key で照合する。
+ * 照合できない（曖昧・読み取り失敗）ものは保留として残す。
+ */
+async function dropRegisteredMatches(db: Db, householdId: string, rows: MuseHeldRow[]): Promise<MuseHeldRow[]> {
+  if (rows.length === 0) return rows;
+  try {
+    const r = await t(db, "registration_proposals").select(PROP_COLS).eq("household_id", householdId).in("id", rows.map((x) => x.proposalId));
+    if (r.error || !Array.isArray(r.data)) return rows;
+    const props = new Map((r.data as PropRow[]).map((p) => [p.id, p]));
+    const ctx = new RouteContext(db, householdId, new Date());
+    const gone = new Set<string>();
+    for (const row of rows) {
+      const p = props.get(row.proposalId);
+      if (!p) continue;
+      if (await findRegisteredLottery(ctx, itemFor(p)).catch(() => null)) gone.add(row.proposalId);
+    }
+    return rows.filter((x) => !gone.has(x.proposalId));
+  } catch {
+    return rows;
+  }
 }
 
 export interface MuseDetailField { key: string; value: string | null; basis: string; quote: string | null; evidenceUrl: string | null }

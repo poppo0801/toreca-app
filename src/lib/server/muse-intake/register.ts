@@ -270,6 +270,20 @@ export async function writeRecord(db: Db, householdId: string, c: CandRow, key: 
   return !error;
 }
 
+/**
+ * 提案が、すでに登録済み（アーカイブされていない）の抽選と同じ案件かを auto_dedupe_key で照合する（読み取りのみ）。
+ * 同じURL・店舗別の案件（例: ドラゴンスター各店）は1つの候補を共有するため、候補の lottery_id では店舗ごとの照合ができない。
+ * マスター解決が曖昧（複数商品を含む）なときは推測せず null。
+ */
+export async function findRegisteredLottery(ctx: RouteContext, i: ValidItem): Promise<string | null> {
+  const resolved = await resolveMasters(ctx, i);
+  if (resolved.flags.length > 0 || resolved.names.length !== 1) return null;
+  const key = autoDedupeKey(buildInput(i, resolved, ctx.now));
+  if (!key) return null;
+  const ex = await t(ctx.db, "lotteries").select("id").eq("household_id", ctx.householdId).eq("auto_dedupe_key", key).is("archived_at", null).limit(1).maybeSingle();
+  return (ex.data as { id: string } | null)?.id ?? null;
+}
+
 /** 振り分け。十分な案件だけが本登録に進む（スイッチ・取り消し・重複・マスターの曖昧さの確認を通ったものだけ） */
 export async function routeItem(ctx: RouteContext, i: ValidItem, a: Assessment, ref: ProposalRef): Promise<Route | null> {
   const d = dispositionOf(i.decision, a);
@@ -287,6 +301,14 @@ export async function routeItem(ctx: RouteContext, i: ValidItem, a: Assessment, 
   if (cand.lottery_id && !prior && Object.keys(recs).length === 0) {
     await writeRecord(db, householdId, cand, ref.key, { by: "muse_auto", at: nowIso, proposalId: ref.proposalId, version: ref.version, verified: true, action: "duplicate_skipped", lotteryId: cand.lottery_id, reasons: ["already_registered_match"] });
     return "skipped";
+  }
+  // 同一URL・店舗別の案件: 候補が他店の記録を持っていても、この提案自身が登録済みの抽選と一致すれば完了扱い（応募状況はその抽選へ反映）。取り消し済み・登録済みの記録は上書きしない
+  if (!prior || prior.action === "provisional" || prior.action === "held") {
+    const matched = await findRegisteredLottery(ctx, i).catch(() => null); // 照合できないときは従来どおり（保留）
+    if (matched) {
+      await writeRecord(db, householdId, cand, ref.key, { by: "muse_auto", at: nowIso, proposalId: ref.proposalId, version: ref.version, verified: true, action: "duplicate_skipped", lotteryId: matched, reasons: ["already_registered_match"] });
+      return "skipped";
+    }
   }
   if (d === "provisional") return "provisional";
   if (d === "held") return "held";

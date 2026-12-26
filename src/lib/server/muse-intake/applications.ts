@@ -72,7 +72,8 @@ export async function applyForItem(ctx: RouteContext, i: ValidItem, ref: Proposa
   const cand = data as CandRow & { reasons: string[] | null };
   const rec = recordsOf(cand)[ref.key];
   if (rec?.action === "cancelled") return { ...emptyApplicationCounts(), conflicts: [], pending: true };
-  const lotteryId = rec?.lotteryId ?? cand.lottery_id;
+  // 候補に他の提案（同一URLの別店舗）の記録があるとき、候補の lottery_id は別店舗の抽選のため使わない（誤った抽選へ応募を付けない）
+  const lotteryId = rec?.lotteryId ?? (Object.keys(recordsOf(cand)).length === 0 ? cand.lottery_id : null);
   if (!lotteryId) return { ...emptyApplicationCounts(), conflicts: [], pending: true };
   if (!(await ctx.autoGate()).on) return { ...emptyApplicationCounts(), conflicts: [], pending: true };
 
