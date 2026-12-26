@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { lotteryInputSchema } from "@/lib/lottery-input";
-import { buildInput, productNames, splitChainStore } from "./register";
+import { buildInput, matchStore, productNames, resolveMasters, RouteContext, splitChainStore, type StoreEntry } from "./register";
+import type { Db } from "@/lib/server/lottery-service";
 import { validateItem, type ValidItem } from "./validate";
 
 const obs = (value: string) => ({ value, basis: "observed", quote: "合成の引用", evidence_url: "https://shop.example.invalid/n" });
@@ -44,5 +45,72 @@ describe("I3: 登録入力の組み立て", () => {
     expect(productNames("A/B")).toEqual(["A/B"]);
     expect(splitChainStore("合成ストア 渋谷店", [{ id: "1", name: "合成ストア" }])).toEqual({ chain: "合成ストア", store: "渋谷店" });
     expect(splitChainStore("未知の店", [{ id: "1", name: "合成ストア" }])).toEqual({ chain: "未知の店", store: "" });
+  });
+});
+
+describe("店舗マスターからの系列解決（合成データ）", () => {
+  const chains = [{ id: "c1", name: "カードボックス" }, { id: "c2", name: "カードボックス" }];
+  const stores: StoreEntry[] = [
+    { id: "s1", chainId: "c1", name: "京都店", prefecture: "京都府" },
+    { id: "s2", chainId: "c2", name: "大阪店", prefecture: "大阪府" },
+    { id: "s3", chainId: "c1", name: "同名店", prefecture: "" },
+    { id: "s4", chainId: "c2", name: "同名店", prefecture: "" },
+  ];
+  const ctxOf = () => {
+    let storeReads = 0;
+    const db = {
+      from: (table: string) => {
+        if (table === "stores") storeReads++;
+        const rows = table === "stores" ? stores.map((s) => ({ id: s.id, chain_id: s.chainId, name: s.name, prefecture: s.prefecture })) : [];
+        const q: Record<string, unknown> = {};
+        for (const m of ["select", "eq", "is", "order"]) q[m] = () => q;
+        q.range = () => Promise.resolve({ data: rows, error: null });
+        return q;
+      },
+    } as unknown as Db;
+    const ctx = new RouteContext(db, "h", NOW, {});
+    // 系列マスターは合成データを直接返す（商品は使わない）
+    (ctx as unknown as { mastersOf: unknown }).mastersOf = async () => chains;
+    return { ctx, reads: () => storeReads };
+  };
+  const base = { product: obs("合成商品"), deadline: obs("2099-01-20"), apply_method: obs("web") };
+
+  it("同名系列でも、登録済みの店舗が一意なら系列と店舗IDを採用し保留にしない（カードボックス京都店相当）", async () => {
+    const { ctx } = ctxOf();
+    const r = await resolveMasters(ctx, item({ ...base, store: obs("カードボックス京都店") }));
+    expect(r.flags).toEqual([]);
+    expect(r.chainId).toBe("c1");
+    expect(r.storeId).toBe("s1");
+    const input = buildInput(item({ ...base, store: obs("カードボックス京都店") }), r, NOW);
+    expect(input.store.id).toBe("s1");
+    expect(input.chain.id).toBe("c1");
+  });
+
+  it("店舗名だけでも一意なら解決し、店舗マスターはバッチ内で1回だけ読む", async () => {
+    const { ctx, reads } = ctxOf();
+    const r1 = await resolveMasters(ctx, item({ ...base, store: obs("京都店") }));
+    const r2 = await resolveMasters(ctx, item({ ...base, store: obs("大阪店") }));
+    expect([r1.chainId, r2.chainId]).toEqual(["c1", "c2"]);
+    expect(reads()).toBe(1);
+  });
+
+  it("店舗でも決まらない（未登録・複数一致）ときは従来どおり保留", async () => {
+    const { ctx } = ctxOf();
+    expect((await resolveMasters(ctx, item({ ...base, store: obs("カードボックス札幌店") }))).flags).toContain("srv_master_ambiguous:chain");
+    expect((await resolveMasters(ctx, item({ ...base, store: obs("同名店") }))).flags).toContain("srv_master_ambiguous:chain");
+  });
+
+  it("店舗の系列と明示された系列名が食い違うときは上書きせず保留", async () => {
+    const { ctx } = ctxOf();
+    const other = { ...ctx } as unknown as RouteContext;
+    (ctx as unknown as { mastersOf: unknown }).mastersOf = async () => [...chains, { id: "c9", name: "別の系列" }];
+    const r = await resolveMasters(other, item({ ...base, chain: obs("別の系列"), store: obs("京都店") }));
+    expect(r.flags).toContain("srv_master_ambiguous:chain_store_mismatch");
+    expect(r.storeId ?? null).toBeNull();
+  });
+
+  it("matchStore: 系列が確定していれば同名店を絞り込む", () => {
+    expect(matchStore(["同名店"], stores, chains, "c2")?.id).toBe("s4");
+    expect(matchStore(["同名店"], stores, chains, null)).toBeNull();
   });
 });
