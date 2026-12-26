@@ -69,8 +69,11 @@ export async function listMuseHeld(db: Db, householdId: string, limit = 50): Pro
     const cand = byId.get(x.candidate_id);
     const rec = cand?.muse_auto?.[x.proposal_key] ?? null;
     if (rec && DONE.has(rec.action)) continue;
-    // 登録済みの抽選に紐付いた候補（Museの記録が無い）は、保留として残さない（既存の保留分も次の表示で解消される）
-    if (cand?.lottery_id && Object.keys(cand.muse_auto ?? {}).length === 0) continue;
+    // 登録済みの抽選に紐付いた候補の保留は残さない（既存の保留分も次の表示で解消される。再送・人の承認は不要）。
+    // 同一URL・店舗別の案件（1候補に複数の提案）では、1店が登録されると候補に lottery_id が結ばれるため、
+    // 記録の無い提案・締切超過などの保留記録だけの提案も登録済みの一致として除く。
+    // マスター解決の曖昧さ（srv_*）による仮登録・複数商品の保留だけは、別の確認が要るため残す。
+    if (cand?.lottery_id && !(rec && (rec.action === "held" || rec.action === "provisional") && rec.reasons.some((r) => r.startsWith("srv_")))) continue;
     rows.push({ proposalId: x.id, candidateId: x.candidate_id, key: x.proposal_key, version: x.version, decision: x.decision, verified: x.verified, heldReasons: x.held_reasons ?? [], itemLabel: x.item_label, judgedAt: x.judged_at, brief: briefOf(x), lotteryId: cand?.lottery_id ?? null, doneAction: null });
   }
   return rows;
