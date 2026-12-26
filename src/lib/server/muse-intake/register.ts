@@ -6,7 +6,7 @@
  *  - 取り消し（cancelMuseRegistration）: 物理削除せずアーカイブ＋除外記録。対象の proposal_key を cancelled として残し、再送しても再登録しない。
  * 提案本文・URL全体はログに出さない。
  */
-import { EMPTY_FLEX, type LotteryInput } from "@/lib/lottery-input";
+import { EMPTY_FLEX, flexInputToDb, type LotteryInput } from "@/lib/lottery-input";
 import { autoDedupeKey } from "@/lib/lottery-dedupe-key";
 import { SELECT_STORE_PLACEHOLDER } from "@/lib/applied-store";
 import { resolveName, type MasterEntry, type Resolution } from "@/lib/master-identity/resolve";
@@ -270,6 +270,40 @@ export async function writeRecord(db: Db, householdId: string, c: CandRow, key: 
   return !error;
 }
 
+const FILL_COLUMNS: { field: string; p: string; d: string; at: string }[] = [
+  { field: "apply_start", p: "apply_start_precision", d: "apply_start_date", at: "apply_start_at" },
+  { field: "deadline", p: "apply_deadline_precision", d: "apply_deadline_date", at: "apply_deadline_at" },
+  { field: "result_at", p: "result_precision", d: "result_date", at: "result_at" },
+  { field: "purchase_start", p: "procedure_start_precision", d: "procedure_start_date", at: "procedure_start_at" },
+  { field: "purchase_end", p: "procedure_deadline_precision", d: "procedure_deadline_date", at: "procedure_deadline_at" },
+];
+
+/**
+ * 登録済み抽選と一致した提案の観測済みの日付（応募開始・締切・発表・購入期間）で、既存抽選の「未確認（unknown）」の日付だけを補完する。
+ * 既に値がある項目・アーカイブ済みの抽選は変えない（人の確定値・他の取込の値を上書きしない）。書き込みはスイッチONのときだけ。
+ */
+export async function fillMissingDates(ctx: RouteContext, lotteryId: string, i: ValidItem): Promise<number> {
+  const wanted = FILL_COLUMNS.map((c) => ({ c, v: flexOf(obsValue(i, c.field)) })).filter((x) => x.v.precision !== "unknown");
+  if (wanted.length === 0) return 0;
+  if (!(await ctx.autoGate()).on) return 0;
+  const { db, householdId } = ctx;
+  const cols = ["archived_at", ...FILL_COLUMNS.map((c) => c.p)].join(",");
+  const cur = await t(db, "lotteries").select(cols).eq("household_id", householdId).eq("id", lotteryId).limit(1).maybeSingle();
+  const row = cur.data as Record<string, string | null> | null;
+  if (cur.error || !row || row.archived_at) return 0;
+  const patch: Record<string, unknown> = {};
+  for (const { c, v } of wanted) {
+    if (row[c.p] !== "unknown") continue;
+    const db2 = flexInputToDb(v);
+    patch[c.p] = db2.precision;
+    patch[c.d] = db2.date;
+    patch[c.at] = db2.at;
+  }
+  if (Object.keys(patch).length === 0) return 0;
+  const up = await t(db, "lotteries").update(patch).eq("household_id", householdId).eq("id", lotteryId);
+  return up.error ? 0 : Object.keys(patch).length / 3;
+}
+
 /** 振り分け。十分な案件だけが本登録に進む（スイッチ・取り消し・重複・マスターの曖昧さの確認を通ったものだけ） */
 export async function routeItem(ctx: RouteContext, i: ValidItem, a: Assessment, ref: ProposalRef): Promise<Route | null> {
   const d = dispositionOf(i.decision, a);
@@ -283,16 +317,20 @@ export async function routeItem(ctx: RouteContext, i: ValidItem, a: Assessment, 
   const recs = recordsOf(cand);
   const prior = recs[ref.key];
   // 登録済みの抽選（候補に紐付け済み）と一致する提案は、保留・仮登録に残さない。応募状況だけを反映し（呼び出し側）、提案は完了扱いにする（再送でも自動で解消される）
-  if (prior?.action === "duplicate_skipped" && prior.reasons.includes("already_registered_match")) return "skipped";
+  // 登録済みと一致した場合は、不足している日付（発表日・購入期間など）も既存抽選へ補完する
+  const fill = async () => { const id = prior?.lotteryId ?? cand.lottery_id; if (id) { try { await fillMissingDates(ctx, id, i); } catch { /* 補完の失敗は振り分けに影響させない */ } } };
+  if (prior?.action === "duplicate_skipped" && prior.reasons.includes("already_registered_match")) { await fill(); return "skipped"; }
   if (cand.lottery_id && !prior && Object.keys(recs).length === 0) {
     await writeRecord(db, householdId, cand, ref.key, { by: "muse_auto", at: nowIso, proposalId: ref.proposalId, version: ref.version, verified: true, action: "duplicate_skipped", lotteryId: cand.lottery_id, reasons: ["already_registered_match"] });
+    await fill();
     return "skipped";
   }
   if (d === "provisional") return "provisional";
   if (d === "held") return "held";
   // 取り消し済み・登録済み・他の経路で登録済みの候補は、再登録しない（登録済み候補として扱う）
-  if (prior?.action === "cancelled" || prior?.action === "registered" || prior?.action === "duplicate_skipped") return "skipped";
-  if (cand.lottery_id && Object.keys(recs).length === 0) return "skipped";
+  if (prior?.action === "cancelled") return "skipped";
+  if (prior?.action === "registered" || prior?.action === "duplicate_skipped") { await fill(); return "skipped"; }
+  if (cand.lottery_id && Object.keys(recs).length === 0) { await fill(); return "skipped"; }
 
   const gate = await ctx.autoGate();
   if (!gate.on) return "held"; // スイッチOFF: 本登録だけを止める（提案は保存済み）

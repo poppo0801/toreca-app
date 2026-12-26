@@ -46,6 +46,25 @@ describe("登録済みの抽選と一致した提案（合成データ）", () =
     expect(await routeItem(ctx, v.item, a, ref)).toBe("skipped");
   });
 
+  it("登録済みと一致したとき、未確認の発表日・購入期間だけを既存抽選へ補完する（既存値は上書きしない）", async () => {
+    const obs = (value: string) => ({ value, basis: "observed", quote: "合成の引用", evidence_url: "https://x.com/a/status/1" });
+    const fv = validateItem({ source_url: "https://x.com/a/status/1", decision: "register", fields: { result_at: obs("2026-12-25"), purchase_start: obs("2026-12-27"), purchase_end: obs("2026-12-29"), deadline: obs("2026-12-20") } });
+    if (!fv.ok) throw new Error(fv.reason);
+    const tables = {
+      collection_candidates: [{ id: "K1", household_id: "hh", lottery_id: "L1", status: "pending", draft: {} }],
+      muse_intake_settings: [{ household_id: "hh", auto_register_enabled: true, stage: "auto_register" }],
+      lotteries: [{ id: "L1", household_id: "hh", archived_at: null, apply_start_precision: "unknown", apply_deadline_precision: "date_only", apply_deadline_date: "2026-12-19", result_precision: "unknown", procedure_start_precision: "unknown", procedure_deadline_precision: "unknown" }],
+    };
+    const ctx = new RouteContext(fakeDb(tables), "hh", NOW, {});
+    expect(await routeItem(ctx, fv.item, assessItem(fv.item, "url_from_item", NOW), ref)).toBe("skipped");
+    const l = tables.lotteries[0] as Record<string, unknown>;
+    expect(l.result_precision).toBe("date_only");
+    expect(l.result_date).toBe("2026-12-25");
+    expect(l.procedure_start_date).toBe("2026-12-27");
+    expect(l.procedure_deadline_date).toBe("2026-12-29");
+    expect(l.apply_deadline_date).toBe("2026-12-19"); // 既存値は変えない
+  });
+
   it("抽選に紐付いていない候補は従来どおり保留", async () => {
     const tables = { collection_candidates: [{ id: "K1", household_id: "hh", lottery_id: null, status: "pending", draft: {} }] };
     const ctx = new RouteContext(fakeDb(tables), "hh", NOW, {});
