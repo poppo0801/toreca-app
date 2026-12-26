@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { lotteryInputSchema } from "@/lib/lottery-input";
-import { buildInput, matchStore, productNames, resolveMasters, RouteContext, splitChainStore, type StoreEntry } from "./register";
+import { buildInput, matchStore, museDedupeKey, productNames, resolveMasters, RouteContext, splitChainStore, type StoreEntry } from "./register";
 import type { Db } from "@/lib/server/lottery-service";
 import { validateItem, type ValidItem } from "./validate";
 
@@ -112,5 +112,20 @@ describe("店舗マスターからの系列解決（合成データ）", () => {
   it("matchStore: 系列が確定していれば同名店を絞り込む", () => {
     expect(matchStore(["同名店"], stores, chains, "c2")?.id).toBe("s4");
     expect(matchStore(["同名店"], stores, chains, null)).toBeNull();
+  });
+});
+
+describe("museDedupeKey（店舗別の提案を通販の抽選と混ぜない・合成データ）", () => {
+  const base = (store: { id: string | null; name: string }, mode: "fixed" | "none" = "fixed") =>
+    ({ chain: { id: "c1", name: "合成チェーン" }, store: { ...store, prefecture: "" }, noStore: mode === "none", storeMode: mode, items: [{ product: { id: "p1", name: "商品" } }], applyDeadline: { precision: "date_only", date: "2027-01-20" } }) as never;
+  it("店舗IDが無くても店舗名が違えば別のキー。通販（店舗なし）とも別", () => {
+    const a = museDedupeKey(base({ id: null, name: "秋葉原店" }));
+    const b = museDedupeKey(base({ id: null, name: "渋谷店" }));
+    const mail = museDedupeKey(base({ id: null, name: "" }, "none"));
+    expect(new Set([a, b, mail]).size).toBe(3);
+    expect(a?.split("|")).toHaveLength(4);
+  });
+  it("店舗IDがあるときは従来のキーのまま", () => {
+    expect(museDedupeKey(base({ id: "s1", name: "秋葉原店" }))).toBe("c1|s1|p1|2027-01-20");
   });
 });

@@ -262,6 +262,34 @@ export function buildInput(i: ValidItem, r: Resolved, now: Date): LotteryInput {
   };
 }
 
+/**
+ * Muse取込の登録キー。共通の autoDedupeKey は店舗マスター未登録（ID なし）の店舗を「店舗なし（none）」と同じに扱うため、
+ * 店舗別の提案（例: ドラゴンスター各店）が通販の抽選や他の店舗の抽選と同じキーになり、「重複」として握りつぶされていた。
+ * 店舗名があるのに ID が無いときは、キーの店舗部分を店舗名にする（形式は4区切りのまま）。
+ */
+export function museDedupeKey(input: LotteryInput): string | null {
+  const key = autoDedupeKey(input);
+  if (!key || input.store.id || input.storeMode !== "fixed" || input.noStore) return key;
+  const name = nz(input.store.name).replace(/\|/g, "");
+  if (!name) return key;
+  const parts = key.split("|");
+  if (parts.length !== 4) return key;
+  parts[1] = `n:${name}`;
+  return parts.join("|");
+}
+
+/** 「重複スキップ」で既存の抽選に寄せた記録が、店舗の食い違う抽選を指していないか（店舗別の提案が店舗なしの抽選に寄せられた過去の誤りの検出） */
+async function dedupeLinkIsStale(ctx: RouteContext, i: ValidItem, lotteryId: string): Promise<boolean> {
+  if (i.applyUnit === "store_select") return false;
+  const r = await resolveMasters(ctx, i);
+  if (r.flags.length > 0 || !r.storeName) return false;
+  const { data } = await t(ctx.db, "lotteries").select("store_id,store_mode,archived_at").eq("household_id", ctx.householdId).eq("id", lotteryId).limit(1).maybeSingle();
+  const l = data as { store_id: string | null; store_mode: string | null; archived_at: string | null } | null;
+  if (!l || l.archived_at) return false;
+  if (l.store_mode === "select_on_apply") return false;
+  return r.storeId ? l.store_id !== r.storeId : l.store_id === null;
+}
+
 export type CandRow = { id: string; lottery_id: string | null; status: string; draft: Record<string, unknown> | null };
 export const recordsOf = (c: CandRow): Record<string, MuseAutoRecord> => ((c.draft ?? {}) as { museAuto?: Record<string, MuseAutoRecord> }).museAuto ?? {};
 
@@ -333,7 +361,9 @@ export async function routeItem(ctx: RouteContext, i: ValidItem, a: Assessment, 
   if (d === "held") return "held";
   // 取り消し済み・登録済み・他の経路で登録済みの候補は、再登録しない（登録済み候補として扱う）
   if (prior?.action === "cancelled") return "skipped";
-  if (prior?.action === "registered" || prior?.action === "duplicate_skipped") { await fill(); return "skipped"; }
+  // 登録キーの一致で別の抽選に寄せた記録が、店舗の違う抽選（店舗なしの通販など）を指しているときは、今回の送信で正しい店舗の抽選として登録し直す（既存データも再送で自動解消）
+  const stale = prior?.action === "duplicate_skipped" && prior.reasons.includes("dedupe_key_match") && !!prior.lotteryId && (await ctx.autoGate()).on && (await dedupeLinkIsStale(ctx, i, prior.lotteryId));
+  if (!stale && (prior?.action === "registered" || prior?.action === "duplicate_skipped")) { await fill(); return "skipped"; }
   if (cand.lottery_id && Object.keys(recs).length === 0) { await fill(); return "skipped"; }
 
   const gate = await ctx.autoGate();
@@ -361,13 +391,15 @@ export async function registerInput(ctx: RouteContext, cand: CandRow, ref: Propo
   const { db, householdId } = ctx;
   const nowIso = ctx.now.toISOString();
   const base = { by: o.by, at: nowIso, proposalId: ref.proposalId, version: ref.version, verified: true };
-  const key = autoDedupeKey(input);
+  const key = museDedupeKey(input);
   const skipDuplicate = async (lotteryId: string, reason: string): Promise<Route> => {
     await writeRecord(db, householdId, cand, ref.key, { ...base, action: "duplicate_skipped", lotteryId, reasons: [reason] }, { status: "duplicate", job_state: "completed", ...(cand.lottery_id ? {} : { lottery_id: lotteryId }), reasons: ["Muse取込: 既存の抽選と同じため再登録しませんでした"], resolved_at: nowIso, completed_at: nowIso });
     return "skipped";
   };
+  // 店舗マスターへ登録された後の再送は店舗IDのキーになるため、店舗名のキーで登録済みの抽選も同じ抽選として探す
+  const nameKey = key && input.store.id && input.storeMode === "fixed" ? museDedupeKey({ ...input, store: { ...input.store, id: null } }) : null;
   if (key) {
-    const ex = await t(db, "lotteries").select("id").eq("household_id", householdId).eq("auto_dedupe_key", key).is("archived_at", null).limit(1).maybeSingle();
+    const ex = await t(db, "lotteries").select("id").eq("household_id", householdId).in("auto_dedupe_key", nameKey && nameKey !== key ? [key, nameKey] : [key]).is("archived_at", null).limit(1).maybeSingle();
     const id = (ex.data as { id: string } | null)?.id;
     if (id) return skipDuplicate(id, "dedupe_key_match");
   }
