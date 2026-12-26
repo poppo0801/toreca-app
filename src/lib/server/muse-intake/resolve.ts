@@ -73,7 +73,41 @@ export async function listMuseHeld(db: Db, householdId: string, limit = 50): Pro
     if (cand?.lottery_id && Object.keys(cand.muse_auto ?? {}).length === 0) continue;
     rows.push({ proposalId: x.id, candidateId: x.candidate_id, key: x.proposal_key, version: x.version, decision: x.decision, verified: x.verified, heldReasons: x.held_reasons ?? [], itemLabel: x.item_label, judgedAt: x.judged_at, brief: briefOf(x), lotteryId: cand?.lottery_id ?? null, doneAction: null });
   }
-  return rows;
+  return dropRegisteredMatches(db, householdId, rows);
+}
+
+/**
+ * 登録済みの抽選と一致する保留提案を表示対象から外す（既存データ分も含む。再送や人の承認を前提にしない）。
+ * 同一URL・店舗別案件（1候補に複数店舗の提案）では、候補の lottery_id は1件しか指さないため、提案ごとに登録キー（auto_dedupe_key）で照合する。
+ * 照合できなかった提案は残す（登録済みと断定できないものを隠さない）。件数は呼び出し側が返り値の長さで数えるため、画面の実カード数と一致する。
+ */
+export async function dropRegisteredMatches(db: Db, householdId: string, rows: MuseHeldRow[], now = new Date()): Promise<MuseHeldRow[]> {
+  if (rows.length === 0) return rows;
+  try {
+    const fr = await t(db, "registration_proposals").select(PROP_COLS).eq("household_id", householdId).in("id", rows.map((r) => r.proposalId));
+    const props = new Map<string, PropRow>(((fr.data ?? []) as PropRow[]).map((p) => [p.id, p]));
+    const ctx = new RouteContext(db, householdId, now);
+    const keyOf = new Map<string, string>();
+    for (const r of rows) {
+      const p = props.get(r.proposalId);
+      if (!p) continue;
+      try {
+        const item = itemFor(p);
+        const resolved = await resolveMasters(ctx, item);
+        if (resolved.names.length !== 1) continue;
+        const k = autoDedupeKey(buildInput(item, resolved, now));
+        if (k) keyOf.set(r.proposalId, k);
+      } catch { /* 照合できない提案は残す */ }
+    }
+    const keys = [...new Set(keyOf.values())];
+    if (keys.length === 0) return rows;
+    const ex = await t(db, "lotteries").select("auto_dedupe_key").eq("household_id", householdId).in("auto_dedupe_key", keys).is("archived_at", null);
+    if (ex.error) return rows;
+    const registered = new Set(((ex.data ?? []) as { auto_dedupe_key: string }[]).map((x) => x.auto_dedupe_key));
+    return rows.filter((r) => { const k = keyOf.get(r.proposalId); return !(k && registered.has(k)); });
+  } catch {
+    return rows;
+  }
 }
 
 export interface MuseDetailField { key: string; value: string | null; basis: string; quote: string | null; evidenceUrl: string | null }

@@ -12,6 +12,7 @@ import { SELECT_STORE_PLACEHOLDER } from "@/lib/applied-store";
 import { resolveName, type MasterEntry, type Resolution } from "@/lib/master-identity/resolve";
 import { loadMasterEntries } from "@/lib/server/master-identity/alias-service";
 import { saveLottery, type Db } from "@/lib/server/lottery-service";
+import { healLotteryChain } from "./chain-heal";
 import { dispositionOf, observed, parseFlex, type Assessment } from "./sufficiency";
 import type { MuseField, ValidItem } from "./validate";
 
@@ -316,6 +317,9 @@ export async function routeItem(ctx: RouteContext, i: ValidItem, a: Assessment, 
   const cand = data as CandRow;
   const recs = recordsOf(cand);
   const prior = recs[ref.key];
+  // 登録済みの抽選の系列が店舗マスターと食い違う（所属未確認など）ときは、再送のたびに自動で付け替える
+  const linked = prior?.lotteryId ?? cand.lottery_id;
+  if (linked) await healLotteryChain(db, householdId, linked);
   // 登録済みの抽選（候補に紐付け済み）と一致する提案は、保留・仮登録に残さない。応募状況だけを反映し（呼び出し側）、提案は完了扱いにする（再送でも自動で解消される）
   // 登録済みと一致した場合は、不足している日付（発表日・購入期間など）も既存抽選へ補完する
   const fill = async () => { const id = prior?.lotteryId ?? cand.lottery_id; if (id) { try { await fillMissingDates(ctx, id, i); } catch { /* 補完の失敗は振り分けに影響させない */ } } };
