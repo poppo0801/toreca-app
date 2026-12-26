@@ -19,6 +19,18 @@ describe("登録済み抽選の系列の自己修復（合成データ）", () =
   it("B: 同名店が複数の系列にあるときは推測しない", () => {
     expect(planChainHeal({ chainId: "cu", storeId: "s0" }, st("s0", "cu", "京都店"), chains, [st("s1", "cd", "京都店"), st("s2", "co", "京都店")]).kind).toBe("none");
   });
+  it("B: 先頭のブランド名の有無が違っても同じ店舗として移す（カードボックス京都店 ⇔ 京都店）", () => {
+    const named: HealChain[] = chains.map((c) => ({ ...c, name: c.id === "cu" ? "合成ブランド所属未確認" : "合成ブランド" }));
+    const plan = planChainHeal({ chainId: "cu", storeId: "s0" }, st("s0", "cu", "合成ブランド京都店"), named, [st("s1", "cd", "京都店"), st("s9", "cd", "大阪店")]);
+    expect(plan).toEqual({ kind: "move_store", chainId: "cd", storeId: "s1", fromStoreId: "s0" });
+  });
+  it("B2: 直営の一覧に無い店舗は「その他」系列へ（店舗マスター自体を移す）", () => {
+    const plan = planChainHeal({ chainId: "cu", storeId: "s0" }, st("s0", "cu", "京都店"), chains, [st("s9", "cd", "大阪店")]);
+    expect(plan).toEqual({ kind: "reparent_store", chainId: "co", storeId: "s0" });
+  });
+  it("B2: 直営の店舗が1つも登録されていないときは推測しない", () => {
+    expect(planChainHeal({ chainId: "cu", storeId: "s0" }, st("s0", "cu", "京都店"), chains, []).kind).toBe("none");
+  });
   it("確認済み系列の抽選・店舗なし・アーカイブ済み店舗は変えない", () => {
     expect(planChainHeal({ chainId: "cd", storeId: "s1" }, st("s1", "cd", "京都店"), chains, [])).toEqual({ kind: "none" });
     expect(planChainHeal({ chainId: "cu", storeId: null }, null, chains, [])).toEqual({ kind: "none" });
