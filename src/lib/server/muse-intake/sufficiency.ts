@@ -96,7 +96,8 @@ export function assessItem(item: ValidItem, urlStatus: UrlStatus, now: Date): As
   // 日時: 解釈できること・過去でないこと・応募開始より前でないこと
   const dl = observed(f.deadline) ? parseFlex(f.deadline.value) : null;
   if (observed(f.deadline) && !dl) add("srv_deadline_unparseable");
-  if (dl && flexEndMs(dl) <= now.getTime()) add("srv_deadline_past");
+  // 応募済み・当落の記録（applications つき）は締切後こそ意味があるため、締切経過では保留にしない
+  if (dl && flexEndMs(dl) <= now.getTime() && item.applications.length === 0) add("srv_deadline_past");
   if (dl && observed(f.apply_start)) {
     const st = parseFlex(f.apply_start.value);
     if (!st) add("srv_apply_start_unparseable");

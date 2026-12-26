@@ -87,6 +87,17 @@ describe("I3: 十分基準の再検証", () => {
     expect(run(item({}, { deadline: obs("2027-02-30") })).reasons).toContain("srv_deadline_unparseable");
   });
 
+  it("applications つきなら締切経過でも保留にしない。applications なしは従来どおり保留", () => {
+    const apps = [{ applicant: "合成太郎", status: "applied", applied_at: "2027-01-01T10:00" }];
+    const withApps = run(item({ applications: apps }, { deadline: obs("2027-01-05") }));
+    expect(withApps.reasons).toEqual([]);
+    expect(dispositionOf("register", withApps)).toBe("register_candidate");
+    expect(run(item({ applications: [] }, { deadline: obs("2027-01-05") })).reasons).toContain("srv_deadline_past");
+    // 他の条件は従来どおり: 応募状況つきでも一次情報なし・日付解釈不能は保留
+    expect(run(item({ applications: apps }, { deadline: obs("2027-02-30") })).reasons).toContain("srv_deadline_unparseable");
+    expect(run(item({ applications: apps }, { deadline: obs("2027-01-05") }), "url_missing").reasons).toContain("srv_url_missing");
+  });
+
   it("日付のみの締切は当日いっぱい有効", () => {
     expect(run(item({}, { deadline: obs("2027-01-10") })).reasons).toEqual([]);
   });
