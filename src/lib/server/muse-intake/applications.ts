@@ -8,6 +8,7 @@
  * 読み取りは点検索のみ（候補1行・抽選1行・応募者ごとに応募アカウントと既存の応募記録）。プロフィールはバッチ内で1回だけ読む（必要な列のみ）。
  */
 import { setApplied, type Db } from "@/lib/server/lottery-service";
+import { healLotteryChain } from "./chain-heal";
 import { recordsOf, type CandRow, type ProposalRef, type RouteContext } from "./register";
 import type { MuseApplication, ValidItem } from "./validate";
 
@@ -25,6 +26,7 @@ export interface ProfileRow { id: string; label: string }
 export async function applyApplications(ctx: RouteContext, lotteryId: string, apps: MuseApplication[]): Promise<ApplyOutcome> {
   const { db, householdId } = ctx;
   const out: ApplyOutcome = { ...emptyApplicationCounts(), conflicts: [], pending: false };
+  await healLotteryChain(db, householdId, lotteryId); // 店舗マスターから決まる系列へ付け替えてから、その系列の応募アカウントで解決する
   const lot = await t(db, "lotteries").select("id,chain_id,multi_mode,archived_at").eq("household_id", householdId).eq("id", lotteryId).limit(1).maybeSingle();
   const l = lot.data as { id: string; chain_id: string; multi_mode: string; archived_at: string | null } | null;
   if (!l) { out.pending = true; return out; }
