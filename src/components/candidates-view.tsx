@@ -10,6 +10,8 @@ import { candidateFacts, ExcludeReasonSheet, type ExcludeResult } from "@/compon
 import { LotteryFormDialog } from "@/components/lottery-form";
 import { discardCandidateResumeFor } from "@/lib/lottery-resume";
 import { PageHeading } from "@/components/page-heading";
+import { MuseHeldCard, MuseHeldSheet } from "@/components/muse-held-card";
+import type { MuseHeldRow } from "@/lib/server/muse-intake/resolve";
 import { ProductThumb } from "@/components/product-image";
 import { OpportunityRegister } from "@/components/opportunity-register";
 import { ProposalPreview, ProposalSummaryLine } from "@/components/proposal-preview";
@@ -61,7 +63,7 @@ async function post(body: Record<string, unknown>): Promise<{ ok: boolean; error
   }
 }
 
-export function CandidatesView({ candidates, proposals, proposalPreview, proposalShadow, proposalConfirm, evalScope }: { /** 人が確定する登録案の操作（PILOT_READINESS・既定OFF） */ proposalConfirm?: boolean; /** 管理用の評価の範囲（処理済み・失敗・登録案なしも含む） */ evalScope?: boolean; proposalShadow?: boolean; candidates: CandidateView[]; /** 新AIの登録案（プレビュー。開発専用・既定は無し） */ proposals?: Record<string, ProposalView[]>; proposalPreview?: boolean }) {
+export function CandidatesView({ museRows = [], candidates, proposals, proposalPreview, proposalShadow, proposalConfirm, evalScope }: { /** 人が確定する登録案の操作（PILOT_READINESS・既定OFF） */ /** Muse取込の保留・仮登録（通常の候補と同じ一覧・同じカードで出す） */ museRows?: MuseHeldRow[]; proposalConfirm?: boolean; /** 管理用の評価の範囲（処理済み・失敗・登録案なしも含む） */ evalScope?: boolean; proposalShadow?: boolean; candidates: CandidateView[]; /** 新AIの登録案（プレビュー。開発専用・既定は無し） */ proposals?: Record<string, ProposalView[]>; proposalPreview?: boolean }) {
   const { profile } = useApp();
   // 抽選候補の管理（登録・除外・ルール）は管理者のプロフィールのみ（Stage 7J）。判定はプロフィールID（isAdmin）。サーバー側の操作も同じ判定で拒否する
   if (profile.isAdmin !== true) {
@@ -77,7 +79,7 @@ export function CandidatesView({ candidates, proposals, proposalPreview, proposa
   }
   return (
     <UndoToastProvider>
-      <CandidatesInner candidates={candidates} proposals={proposals} proposalPreview={proposalPreview} proposalShadow={proposalShadow} proposalConfirm={proposalConfirm} evalScope={evalScope} />
+      <CandidatesInner museRows={museRows} candidates={candidates} proposals={proposals} proposalPreview={proposalPreview} proposalShadow={proposalShadow} proposalConfirm={proposalConfirm} evalScope={evalScope} />
     </UndoToastProvider>
   );
 }
@@ -98,7 +100,7 @@ function aiUncertainty(ps: ProposalView[] | undefined): number {
   return Math.max(...ps.map((p) => (p.fields._ask_human?.value ? 4 : p.decision === "none" ? 3 : !p.verified ? 2 : p.decision === "tentative" ? 1 : 0)));
 }
 
-function CandidatesInner({ candidates, proposals, proposalPreview, proposalShadow, proposalConfirm, evalScope }: { proposalConfirm?: boolean; evalScope?: boolean; proposalShadow?: boolean; candidates: CandidateView[]; proposals?: Record<string, ProposalView[]>; proposalPreview?: boolean }) {
+function CandidatesInner({ museRows = [], candidates, proposals, proposalPreview, proposalShadow, proposalConfirm, evalScope }: { museRows?: MuseHeldRow[]; proposalConfirm?: boolean; evalScope?: boolean; proposalShadow?: boolean; candidates: CandidateView[]; proposals?: Record<string, ProposalView[]>; proposalPreview?: boolean }) {
   const router = useRouter();
   const { data, now, profile } = useApp();
   const toast = useUndoToast();
@@ -114,6 +116,10 @@ function CandidatesInner({ candidates, proposals, proposalPreview, proposalShado
   const [excluding, setExcluding] = useState<CandidateView | null>(null);
   const [detail, setDetail] = useState<CandidateView | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
+  const [museOpen, setMuseOpen] = useState<MuseHeldRow | null>(null);
+  const [museDone, setMuseDone] = useState<Set<string>>(new Set());
+  // Muse取込の保留・仮登録は、通常の候補と同じ一覧の先頭に並べる（確認が必要なため）。件数にも含める
+  const museShown = useMemo(() => (evalScope ? [] : museRows.filter((m) => !museDone.has(m.proposalId))), [museRows, museDone, evalScope]);
 
   const rows = useMemo(() => candidates.flatMap((c) => {
     if (hidden.has(c.id)) return [];
@@ -198,7 +204,7 @@ function CandidatesInner({ candidates, proposals, proposalPreview, proposalShado
           </Link>
           <PageHeading navId="lotteries">抽選候補</PageHeading>
           <span className="shrink-0 text-sm tabular-nums text-muted-foreground" data-testid="candidates-count">
-            {rows.length}件
+            {rows.length + museShown.length}件
           </span>
         </div>
         <Button
@@ -278,6 +284,7 @@ function CandidatesInner({ candidates, proposals, proposalPreview, proposalShado
         </div>
       )}
       <ul className="space-y-2" data-testid="candidate-list">
+        {museShown.map((m) => <MuseHeldCard key={m.proposalId} row={m} onOpen={() => setMuseOpen(m)} />)}
         {visible.map((c) => {
           const f = candidateFacts(c);
           const d = c.draft?.input as { applyStart?: Flex; applyDeadline?: Flex; resultDate?: Flex } | undefined;
@@ -369,7 +376,7 @@ function CandidatesInner({ candidates, proposals, proposalPreview, proposalShado
           );
         })}
       </ul>
-      {rows.length === 0 && <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground" data-testid="candidates-empty">確認待ちの候補はありません。</p>}
+      {rows.length === 0 && museShown.length === 0 && <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground" data-testid="candidates-empty">確認待ちの候補はありません。</p>}
       {rows.length > 0 && shown.length === 0 && <p className="text-center text-sm text-muted-foreground">この条件の候補はありません。</p>}
       {shown.length > visible.length && (
         <div className="flex justify-center">
@@ -379,6 +386,18 @@ function CandidatesInner({ candidates, proposals, proposalPreview, proposalShado
         </div>
       )}
 
+      {museOpen && (
+        <MuseHeldSheet
+          row={museOpen}
+          onClose={() => setMuseOpen(null)}
+          onDone={(id, message, decision) => {
+            setMuseOpen(null);
+            if (decision !== "hold") setMuseDone((s) => new Set(s).add(id)); // 保留は一覧に残す（記録だけ）
+            router.refresh();
+            toast.show({ message });
+          }}
+        />
+      )}
       {detail && <DetailSheet c={detail} proposals={proposalPreview ? proposals?.[detail.id] ?? [] : undefined} shadow={proposalShadow} confirmable={proposalConfirm} onClose={() => setDetail(null)} onRegister={() => { setEditing(detail); setDetail(null); }} onExclude={() => { setExcluding(detail); setDetail(null); }} />}
       {excluding && <ExcludeReasonSheet candidate={excluding} others={rows} onClose={() => setExcluding(null)} onDone={(r) => onExcluded(excluding, r)} />}
       {editing?.draft?.input && (

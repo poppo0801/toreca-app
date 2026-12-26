@@ -24,6 +24,11 @@ const MAX_EDIT_CHARS = 400;
 /** Muse由来の提案の識別（server/muse-intake/service.ts が保存する値） */
 export const MUSE_MODEL_ID = "muse";
 
+export interface MuseBrief { chain: string | null; store: string | null; product: string | null; applyStart: string | null; deadline: string | null; resultAt: string | null }
+type BriefCols = { f_chain: MuseField | null; f_store: MuseField | null; f_product: MuseField | null; f_start: MuseField | null; f_deadline: MuseField | null; f_result: MuseField | null };
+const BRIEF_SELECT = "f_chain:fields->chain,f_store:fields->store,f_product:fields->product,f_start:fields->apply_start,f_deadline:fields->deadline,f_result:fields->result_at"; // 必要な項目だけ（fields 全体は読まない）
+const briefOf = (x: Partial<BriefCols>): MuseBrief => ({ chain: x.f_chain?.value ?? null, store: x.f_store?.value ?? null, product: x.f_product?.value ?? null, applyStart: x.f_start?.value ?? null, deadline: x.f_deadline?.value ?? null, resultAt: x.f_result?.value ?? null });
+
 export interface MuseHeldRow {
   proposalId: string;
   candidateId: string;
@@ -34,6 +39,8 @@ export interface MuseHeldRow {
   heldReasons: string[];
   itemLabel: string;
   judgedAt: string;
+  /** カード表示用の要点（店舗・系列・商品・応募期間・発表。値のみ。不明は null） */
+  brief: MuseBrief;
   /** 候補に結び付いた抽選（登録済みの照合） */
   lotteryId: string | null;
   /** 本登録・重複スキップ・取り消し済みなど（あれば保留解消の対象外） */
@@ -49,11 +56,11 @@ const DONE: ReadonlySet<string> = new Set(["registered", "duplicate_skipped", "c
 export async function listMuseHeld(db: Db, householdId: string, limit = 50): Promise<MuseHeldRow[]> {
   const n = Math.min(Math.max(1, Math.floor(limit)), 100);
   const p = await t(db, "registration_proposals")
-    .select("id,candidate_id,proposal_key,version,decision,verified,held_reasons,item_label,judged_at")
+    .select(`id,candidate_id,proposal_key,version,decision,verified,held_reasons,item_label,judged_at,${BRIEF_SELECT}`)
     .eq("household_id", householdId).eq("model_id", MUSE_MODEL_ID).is("superseded_at", null).in("decision", ["register", "tentative"])
     .order("judged_at", { ascending: false }).limit(n);
   if (p.error || !Array.isArray(p.data) || p.data.length === 0) return [];
-  const props = p.data as { id: string; candidate_id: string; proposal_key: string; version: number; decision: string; verified: boolean; held_reasons: string[]; item_label: string; judged_at: string }[];
+  const props = p.data as ({ id: string; candidate_id: string; proposal_key: string; version: number; decision: string; verified: boolean; held_reasons: string[]; item_label: string; judged_at: string } & Partial<BriefCols>)[];
   const ids = [...new Set(props.map((x) => x.candidate_id))];
   const c = await t(db, "collection_candidates").select("id,lottery_id,muse_auto:draft->museAuto").eq("household_id", householdId).in("id", ids);
   const byId = new Map<string, { lottery_id: string | null; muse_auto: Record<string, MuseAutoRecord> | null }>((((c.data ?? []) as { id: string; lottery_id: string | null; muse_auto: Record<string, MuseAutoRecord> | null }[])).map((r) => [r.id, r]));
@@ -62,7 +69,7 @@ export async function listMuseHeld(db: Db, householdId: string, limit = 50): Pro
     const cand = byId.get(x.candidate_id);
     const rec = cand?.muse_auto?.[x.proposal_key] ?? null;
     if (rec && DONE.has(rec.action)) continue;
-    rows.push({ proposalId: x.id, candidateId: x.candidate_id, key: x.proposal_key, version: x.version, decision: x.decision, verified: x.verified, heldReasons: x.held_reasons ?? [], itemLabel: x.item_label, judgedAt: x.judged_at, lotteryId: cand?.lottery_id ?? null, doneAction: null });
+    rows.push({ proposalId: x.id, candidateId: x.candidate_id, key: x.proposal_key, version: x.version, decision: x.decision, verified: x.verified, heldReasons: x.held_reasons ?? [], itemLabel: x.item_label, judgedAt: x.judged_at, brief: briefOf(x), lotteryId: cand?.lottery_id ?? null, doneAction: null });
   }
   return rows;
 }
@@ -118,6 +125,7 @@ export async function loadMuseDetail(db: Db, householdId: string, proposalId: st
   }
   return {
     proposalId: p.id, candidateId: p.candidate_id, key: p.proposal_key, version: p.version, decision: p.decision, verified: p.verified, heldReasons: [...new Set([...(p.held_reasons ?? []), ...(rec?.reasons ?? [])])], itemLabel: p.item_label, judgedAt: p.judged_at,
+    brief: briefOf({ f_chain: p.fields?.chain, f_store: p.fields?.store, f_product: p.fields?.product, f_start: p.fields?.apply_start, f_deadline: p.fields?.deadline, f_result: p.fields?.result_at }),
     lotteryId: cand?.lottery_id ?? null, doneAction: rec?.action ?? null, sourceUrls: p.source_urls ?? [],
     fields: Object.entries(p.fields ?? {}).filter(([k]) => !k.startsWith("_")).map(([k, f]) => ({ key: k, value: f.value ?? null, basis: f.basis, quote: f.quote ?? null, evidenceUrl: f.evidence_url ?? null })),
     unknowns: p.unknowns ?? [],
