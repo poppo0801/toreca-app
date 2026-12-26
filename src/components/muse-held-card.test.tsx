@@ -29,7 +29,7 @@ describe("Muse保留カード（通常の候補と同じ形式）", () => {
     expect(card.textContent).toContain("テスト系列 テスト京都店");
     expect(card.textContent).toContain("テスト商品BOX");
     expect(card.textContent).toContain("応募 12/26〜12/28 23:59 ・ 発表 未確認");
-    expect(card.querySelector('[data-testid="candidate-reason"]')!.textContent).toBe("保留：srv_master_ambiguous:chain");
+    expect(card.querySelector('[data-testid="candidate-reason"]')!.textContent).toBe("保留：系列・店舗を登録済みのマスターと特定できません");
     expect(card.querySelector('[data-testid="candidate-badges"]')!.textContent).toBe("当選発表日");
     act(() => (card.querySelector('[data-testid="candidate-open"]') as HTMLButtonElement).click());
     act(() => (card.querySelector('[data-testid="candidate-review"]') as HTMLButtonElement).click());

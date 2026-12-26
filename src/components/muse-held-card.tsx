@@ -5,6 +5,7 @@ import { useApp } from "@/components/app-provider";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetBody, SheetClose, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { loadMuseDetailAction, resolveMuseAction } from "@/app/(app)/lotteries/candidates/muse-actions";
+import { museReasonLabels } from "@/lib/muse-reason-label";
 import type { MuseBrief, MuseDetail, MuseHeldRow } from "@/lib/server/muse-intake/resolve";
 
 const EDITABLE = [["product", "商品"], ["store", "店舗"], ["chain", "系列"], ["deadline", "応募締切"], ["apply_method", "応募方法"], ["quantity", "口数"], ["conditions", "応募条件"]] as const;
@@ -25,7 +26,7 @@ export function museBadges(b: MuseBrief): string[] {
 /** Muse取込の保留・仮登録を、通常の抽選候補と同じカード形式で出す（操作は行をタップして開く詳細で行う） */
 export function MuseHeldCard({ row, onOpen }: { row: MuseHeldRow; onOpen: () => void }) {
   const title = museTitle(row);
-  const reasons = row.heldReasons.length ? row.heldReasons.join("、") : row.decision === "tentative" ? "仮登録（確認待ち）" : "確認待ち";
+  const reasons = row.heldReasons.length ? museReasonLabels(row.heldReasons).join("、") : row.decision === "tentative" ? "仮登録（確認待ち）" : "確認待ち";
   return (
     <li className="rounded-xl border bg-card shadow-card" data-testid="candidate-card" data-source="muse">
       <button type="button" onClick={onOpen} className="flex w-full items-start gap-2.5 px-2.5 pt-2 text-left" aria-label={`${title}の詳細`} data-testid="candidate-open">
@@ -83,22 +84,32 @@ export function MuseHeldSheet({ row, onClose, onDone }: { row: MuseHeldRow; onCl
           <SheetClose className="min-h-10 rounded-md px-2 text-sm text-muted-foreground hover:bg-muted">閉じる</SheetClose>
         </div>
         <SheetBody className="space-y-3 border-t pt-3 text-xs">
-          {d && (d.match.candidateLotteryId || d.match.dedupeKeyLotteryId) ? (
-            <p className="text-danger" data-testid="muse-held-match">登録済みの抽選と一致しています（{d.match.candidateLotteryId ? "候補に紐付け済み" : "重複キー一致"}）。承認しても再登録されません。</p>
-          ) : null}
-          <p className="rounded-md bg-warn/10 px-2 py-1 text-warn" data-testid="opportunity-reason">
-            保留：{(d?.heldReasons ?? row.heldReasons).length ? (d?.heldReasons ?? row.heldReasons).join("、") : "検査は通過（自動本登録の停止中・複数商品など。理由コードなし）"}
-          </p>
+          {(() => {
+            const rs = museReasonLabels(d?.heldReasons ?? row.heldReasons);
+            return (
+              <p className="rounded-md bg-warn/10 px-2 py-1 text-warn" data-testid="opportunity-reason">
+                保留：{rs.length ? rs.join("、") : "自動登録の停止中、または確認待ちです"}
+              </p>
+            );
+          })()}
           {d && (
-            <ul className="space-y-1">
-              {d.fields.map((f) => (
-                <li key={f.key}>
-                  <span className="font-medium">{f.key}</span>: {f.value ?? "（不明）"}［{f.basis}］
-                  {f.quote && <span className="block text-muted-foreground">引用: {f.quote}</span>}
-                  {f.evidenceUrl && <a className="block break-all text-info underline" href={f.evidenceUrl} target="_blank" rel="noreferrer noopener">{f.evidenceUrl}</a>}
-                </li>
-              ))}
-            </ul>
+            <dl className="space-y-1" data-testid="muse-detail-items">
+              {EDITABLE.map(([k, label]) => {
+                const f = d.fields.find((x) => x.key === k);
+                return (
+                  <div key={k} className="flex gap-2">
+                    <dt className="w-16 shrink-0 text-muted-foreground">{label}</dt>
+                    <dd className="min-w-0 flex-1 break-words">{f?.value ?? "未確認"}{f && f.basis !== "observed" ? "（推測）" : ""}</dd>
+                  </div>
+                );
+              })}
+              {d.sourceUrls[0] && (
+                <div className="flex gap-2">
+                  <dt className="w-16 shrink-0 text-muted-foreground">情報源</dt>
+                  <dd className="min-w-0 flex-1"><a className="break-all text-info underline" href={d.sourceUrls[0]} target="_blank" rel="noreferrer noopener">公式ページを開く</a></dd>
+                </div>
+              )}
+            </dl>
           )}
           <div className="grid grid-cols-1 gap-1">
             {EDITABLE.map(([k, label]) => (
