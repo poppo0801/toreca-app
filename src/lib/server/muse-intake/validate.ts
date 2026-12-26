@@ -23,10 +23,14 @@ export type Reason =
   | "invalid_item" | "unknown_property" | "identity_missing" | "invalid_x_post_id" | "invalid_url" | "too_many_urls"
   | "invalid_item_no" | "invalid_item_label" | "invalid_title" | "invalid_decision" | "invalid_apply_unit" | "invalid_apply_unit_basis"
   | "invalid_held_reasons" | "invalid_end_reason" | "invalid_unknowns" | "invalid_fetched_at"
-  | "invalid_fields" | "invalid_field_key" | "invalid_field_value" | "invalid_basis" | "invalid_absence" | "observed_needs_evidence" | "fields_too_large";
+  | "invalid_applications" | "invalid_fields" | "invalid_field_key" | "invalid_field_value" | "invalid_basis" | "invalid_absence" | "observed_needs_evidence" | "fields_too_large";
 
 export type Basis = "observed" | "inferred" | "unknown";
 export interface MuseField { value: string | null; basis: Basis; quote: string | null; evidence: string | null; evidence_url: string | null; absence?: string }
+
+/** 応募状況（任意）。applicant はプロフィールの表示名（label）。購入済みは金額・数量を伴う購入記録になるため対象外 */
+export const APPLICATION_STATUSES = ["applied", "won", "lost"] as const;
+export interface MuseApplication { applicant: string; status: (typeof APPLICATION_STATUSES)[number]; appliedAt: string | null }
 
 export interface ValidItem {
   xPostId: string | null;
@@ -44,9 +48,11 @@ export interface ValidItem {
   applyUnitBasis: Basis;
   unknowns: { what: string; why: string }[];
   fetchedAt: string | null;
+  /** 応募状況（任意。空なら応募の記録には触れない） */
+  applications: MuseApplication[];
 }
 
-const ITEM_KEYS = new Set(["x_post_id", "source_url", "source_urls", "title", "item_no", "item_label", "decision", "held_reasons", "end_reason", "fields", "apply_unit", "apply_unit_basis", "unknowns", "fetched_at"]);
+const ITEM_KEYS = new Set(["x_post_id", "source_url", "source_urls", "title", "item_no", "item_label", "decision", "held_reasons", "end_reason", "fields", "apply_unit", "apply_unit_basis", "unknowns", "fetched_at", "applications"]);
 const FIELD_PROPS = new Set(["value", "basis", "quote", "evidence", "evidence_url", "absence"]);
 const DECISIONS = ["register", "tentative", "exclude", "none"] as const;
 const APPLY_UNITS = ["one_form_one", "store_select", "per_store", "per_product", "unknown"] as const;
@@ -116,6 +122,21 @@ export function validateItem(raw: unknown): { ok: true; item: ValidItem } | { ok
     fetchedAt = new Date(raw.fetched_at).toISOString();
   }
 
+  const applications: MuseApplication[] = [];
+  if (raw.applications != null) {
+    if (!Array.isArray(raw.applications) || raw.applications.length > 10) return bad("invalid_applications");
+    for (const a of raw.applications) {
+      if (!isObj(a) || Object.keys(a).some((k) => !["applicant", "status", "applied_at"].includes(k))) return bad("invalid_applications");
+      if (!str(a.applicant, 20, 1) || !a.applicant.trim()) return bad("invalid_applications");
+      if (typeof a.status !== "string" || !(APPLICATION_STATUSES as readonly string[]).includes(a.status)) return bad("invalid_applications");
+      // 実際の応募日時（JST・分まで）。不明なら省略（現在時刻で補わない）
+      if (a.applied_at != null && (typeof a.applied_at !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(a.applied_at) || Number.isNaN(Date.parse(`${a.applied_at}:00+09:00`)))) return bad("invalid_applications");
+      const applicant = a.applicant.trim();
+      if (applications.some((x) => x.applicant === applicant)) return bad("invalid_applications");
+      applications.push({ applicant, status: a.status as MuseApplication["status"], appliedAt: (a.applied_at as string | null | undefined) ?? null });
+    }
+  }
+
   if (!isObj(raw.fields)) return bad("invalid_fields");
   const fields: Record<string, MuseField> = {};
   for (const [k, v] of Object.entries(raw.fields)) {
@@ -147,7 +168,7 @@ export function validateItem(raw: unknown): { ok: true; item: ValidItem } | { ok
     item: {
       xPostId, sourceUrl, sourceUrls, title, itemNo, itemLabel, decision: raw.decision as ValidItem["decision"], heldReasons: held as string[],
       endReason, fields, applyUnit: applyUnit as ValidItem["applyUnit"], applyUnitBasis: applyUnitBasis as Basis,
-      unknowns: unknownsRaw as { what: string; why: string }[], fetchedAt,
+      unknowns: unknownsRaw as { what: string; why: string }[], fetchedAt, applications,
     },
   };
 }
@@ -160,9 +181,10 @@ export const proposalKeyOf = (candidateId: string, i: ValidItem): string => prop
 
 /** 入力ハッシュ（先頭16桁）。内容が同じなら同じ値。取得時刻（fetched_at）は入力の同一判定に含めない */
 export function inputHashOf(i: ValidItem): string {
-  const { fetchedAt: _f, ...rest } = i;
+  const { fetchedAt: _f, applications, ...rest } = i;
   void _f;
-  return sha(stableJson(rest)).slice(0, 16);
+  // 応募状況が無い提案は、この項目の追加前と同じ入力ハッシュにする（再送で版が増えない）
+  return sha(stableJson(applications.length ? { ...rest, applications } : rest)).slice(0, 16);
 }
 
 export const requestHashOf = (body: unknown): string => sha(stableJson(body));

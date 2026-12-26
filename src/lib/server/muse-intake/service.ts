@@ -6,6 +6,7 @@
  */
 import type { Db } from "@/lib/server/lottery-service";
 import { RouteContext, routeItem, type Route } from "./register";
+import { applyForItem, emptyApplicationCounts, type ApplicationCounts } from "./applications";
 import { assessItem, mergeHeldReasons, type UrlStatus } from "./sufficiency";
 import { dedupeKeyOf, inputHashOf, proposalKeyOf, requestHashOf, validateEnvelope, validateItem, type Reason, type ValidItem } from "./validate";
 
@@ -19,7 +20,7 @@ export type IntakeCode = "unauthorized" | "forbidden_scope" | "intake_disabled" 
 /** I3: 振り分けの件数内訳（本登録・仮登録・保留・スキップ）。exclude/none の提案はどれにも数えない */
 export interface RegistrationCounts { registered: number; provisional: number; held: number; skipped: number }
 export const emptyRegistration = (): RegistrationCounts => ({ registered: 0, provisional: 0, held: 0, skipped: 0 });
-export interface Summary { accepted: number; unchanged: number; superseded: number; rejected: { index: number; reason: Reason | "storage_failed" | "candidate_failed" }[]; registration: RegistrationCounts }
+export interface Summary { accepted: number; unchanged: number; superseded: number; rejected: { index: number; reason: Reason | "storage_failed" | "candidate_failed" }[]; registration: RegistrationCounts; /** 応募状況の反映件数（applied=新規に記録・unchanged=同じ内容で変更なし・conflict=反映できず理由を候補に記録・pending=抽選が未確定で後日の再送待ち） */ applications: ApplicationCounts & { pending: number } }
 
 export type BatchOutcome =
   | { kind: "ok"; replayed: boolean; batchId: string; summary: Summary }
@@ -60,7 +61,7 @@ async function resolveCandidate(db: Db, householdId: string, i: ValidItem): Prom
   return null;
 }
 
-interface ItemResult { status: "accepted" | "unchanged" | "superseded" | Rej; route: Route | null }
+interface ItemResult { status: "accepted" | "unchanged" | "superseded" | Rej; route: Route | null; apps?: ApplicationCounts & { pending: boolean } | null }
 
 /** 振り分けの失敗は提案の受付結果に影響させない（保留として扱い、次の再送で再試行できる） */
 const safeRoute = async (...a: Parameters<typeof routeItem>): Promise<Route | null> => {
@@ -68,6 +69,15 @@ const safeRoute = async (...a: Parameters<typeof routeItem>): Promise<Route | nu
     return await routeItem(...a);
   } catch {
     return "held";
+  }
+};
+
+/** 応募状況の反映の失敗は受付結果に影響させない（次の再送で再試行できる） */
+const safeApply = async (...a: Parameters<typeof applyForItem>): Promise<ItemResult["apps"]> => {
+  try {
+    return await applyForItem(...a);
+  } catch {
+    return { ...emptyApplicationCounts(), conflict: 1, pending: false };
   }
 };
 
@@ -84,7 +94,11 @@ async function processItem(ctx: RouteContext, i: ValidItem): Promise<ItemResult>
   const urlStatus: UrlStatus = urls.length ? "url_from_item" : "url_missing";
   // I3: クライアント申告（decision）だけでは本登録しない。サーバーが根拠・一次情報・日時の整合を再検証する
   const assessment = assessItem(i, urlStatus, now);
-  if (c && c.input_hash === hash) return { status: "unchanged", route: await safeRoute(ctx, i, assessment, { candidateId, key, proposalId: c.id, version: c.version }) };
+  if (c && c.input_hash === hash) {
+    const ref = { candidateId, key, proposalId: c.id, version: c.version };
+    const route = await safeRoute(ctx, i, assessment, ref);
+    return { status: "unchanged", route, apps: await safeApply(ctx, i, ref) };
+  }
   const row = {
     household_id: householdId,
     candidate_id: candidateId,
@@ -113,7 +127,9 @@ async function processItem(ctx: RouteContext, i: ValidItem): Promise<ItemResult>
   if ((rp as { error: unknown }).error) return { status: "storage_failed", route: null };
   const newId = (rp as { data: string | null }).data;
   if (!newId) return { status: "storage_failed", route: null };
-  return { status: c ? "superseded" : "accepted", route: await safeRoute(ctx, i, assessment, { candidateId, key, proposalId: newId, version: row.version }) };
+  const ref = { candidateId, key, proposalId: newId, version: row.version };
+  const route = await safeRoute(ctx, i, assessment, ref);
+  return { status: c ? "superseded" : "accepted", route, apps: await safeApply(ctx, i, ref) };
 }
 
 
@@ -142,7 +158,7 @@ export async function processBatch(db: Db, a: { householdId: string; tokenId: st
   if ((await countSince(db, a.householdId, a.tokenId, new Date(a.now.getTime() - 86_400_000))) >= RATE_PER_DAY) return { kind: "error", status: 429, code: "rate_limited", message: "1日あたりの受付回数の上限です", retryAfter: 3600 };
 
   const ctx = new RouteContext(db, a.householdId, a.now);
-  const summary: Summary = { accepted: 0, unchanged: 0, superseded: 0, rejected: [], registration: emptyRegistration() };
+  const summary: Summary = { accepted: 0, unchanged: 0, superseded: 0, rejected: [], registration: emptyRegistration(), applications: { ...emptyApplicationCounts(), pending: 0 } };
   for (let idx = 0; idx < env.items.length; idx++) {
     const v = validateItem(env.items[idx]);
     if (!v.ok) {
@@ -158,6 +174,12 @@ export async function processBatch(db: Db, a: { householdId: string; tokenId: st
     if (r.status === "accepted" || r.status === "unchanged" || r.status === "superseded") {
       summary[r.status]++;
       if (r.route) summary.registration[r.route]++;
+      if (r.apps) {
+        summary.applications.applied += r.apps.applied;
+        summary.applications.unchanged += r.apps.unchanged;
+        summary.applications.conflict += r.apps.conflict;
+        if (r.apps.pending) summary.applications.pending++;
+      }
     } else summary.rejected.push({ index: idx, reason: r.status });
   }
 
@@ -175,12 +197,12 @@ export async function processBatch(db: Db, a: { householdId: string; tokenId: st
     return { kind: "error", status: 500, code: "server_error", message: "受付結果を保存できませんでした" };
   }
   // 監査: batch_id・件数内訳・所要時間のみ（提案本文・URLは出さない）
-  console.info(JSON.stringify({ event: "muse_intake", batch_id: env.batchId.slice(0, 100), accepted: summary.accepted, unchanged: summary.unchanged, superseded: summary.superseded, rejected: summary.rejected.length, registered: summary.registration.registered, provisional: summary.registration.provisional, held: summary.registration.held, skipped: summary.registration.skipped, ms: Date.now() - started }));
+  console.info(JSON.stringify({ event: "muse_intake", batch_id: env.batchId.slice(0, 100), accepted: summary.accepted, unchanged: summary.unchanged, superseded: summary.superseded, rejected: summary.rejected.length, registered: summary.registration.registered, provisional: summary.registration.provisional, held: summary.registration.held, skipped: summary.registration.skipped, app_applied: summary.applications.applied, app_conflict: summary.applications.conflict, app_pending: summary.applications.pending, ms: Date.now() - started }));
   return { kind: "ok", replayed: false, batchId: env.batchId, summary };
 }
 
 /** 保存した要約から、応答に出す件数内訳だけを取り出す（token_id 等は出さない） */
-export const pickSummary = (s: Partial<Summary> | null | undefined): Summary => ({ accepted: s?.accepted ?? 0, unchanged: s?.unchanged ?? 0, superseded: s?.superseded ?? 0, rejected: s?.rejected ?? [], registration: { ...emptyRegistration(), ...(s?.registration ?? {}) } });
+export const pickSummary = (s: Partial<Summary> | null | undefined): Summary => ({ accepted: s?.accepted ?? 0, unchanged: s?.unchanged ?? 0, superseded: s?.superseded ?? 0, rejected: s?.rejected ?? [], registration: { ...emptyRegistration(), ...(s?.registration ?? {}) }, applications: { ...emptyApplicationCounts(), pending: 0, ...(s?.applications ?? {}) } });
 
 /** 受付結果の照会（読み取りは1行のみ） */
 export async function batchStatus(db: Db, householdId: string, batchId: string): Promise<Summary & { batch_id: string; received_at: string } | null> {

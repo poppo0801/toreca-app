@@ -101,7 +101,7 @@ export function itemFor(p: PropRow, edits: Record<string, string> = {}): ValidIt
     fields[k] = { value: v.trim(), basis: "observed", quote: "人が確認・修正した値", evidence: null, evidence_url: prev?.evidence_url ?? null };
   }
   const urls = p.source_urls ?? [];
-  return { xPostId: p.post_id, sourceUrl: urls[0] ?? null, sourceUrls: urls, title: p.item_label, itemNo: p.item_no, itemLabel: p.item_label, decision: p.decision as ValidItem["decision"], heldReasons: p.held_reasons ?? [], endReason: p.end_reason, fields, applyUnit: p.apply_unit, applyUnitBasis: p.apply_unit_basis, unknowns: p.unknowns ?? [], fetchedAt: p.fetched_at };
+  return { xPostId: p.post_id, sourceUrl: urls[0] ?? null, sourceUrls: urls, title: p.item_label, itemNo: p.item_no, itemLabel: p.item_label, decision: p.decision as ValidItem["decision"], heldReasons: p.held_reasons ?? [], endReason: p.end_reason, fields, applyUnit: p.apply_unit, applyUnitBasis: p.apply_unit_basis, unknowns: p.unknowns ?? [], fetchedAt: p.fetched_at, applications: [] };
 }
 
 /** 1件の詳細（根拠の引用・証拠URL・登録済みの照合を含む）。他世帯・Muse以外・存在しない提案は null */
