@@ -54,9 +54,50 @@ export async function loadAutoRegisterGate(db: Db, householdId: string, env: Rec
 export class RouteContext {
   private gate: Promise<AutoRegisterGate> | null = null;
   private masters: { chain?: Promise<MasterEntry[]>; product?: Promise<MasterEntry[]> } = {};
+  private stores: Promise<StoreEntry[]> | null = null;
   constructor(readonly db: Db, readonly householdId: string, readonly now: Date, private readonly env: Record<string, string | undefined> = process.env) {}
   autoGate = (): Promise<AutoRegisterGate> => (this.gate ??= loadAutoRegisterGate(this.db, this.householdId, this.env));
   mastersOf = (kind: "chain" | "product"): Promise<MasterEntry[]> => (this.masters[kind] ??= loadMasterEntries(this.db, this.householdId, kind));
+  /** 店舗マスター（必要な列だけ・バッチ内で最大1回） */
+  storesOf = (): Promise<StoreEntry[]> => (this.stores ??= loadStoreEntries(this.db, this.householdId));
+}
+
+export interface StoreEntry { id: string; chainId: string; name: string; prefecture: string }
+const STORE_PAGE_SIZE = 1000;
+/** 世帯の店舗マスター（非表示を除く）を id・chain_id・name・prefecture だけで読む。読めなかった分は空として扱う（従来どおり系列だけで判定） */
+async function loadStoreEntries(db: Db, householdId: string): Promise<StoreEntry[]> {
+  const out: StoreEntry[] = [];
+  for (let from = 0; ; from += STORE_PAGE_SIZE) {
+    const { data, error } = await t(db, "stores").select("id,chain_id,name,prefecture").eq("household_id", householdId).is("archived_at", null).order("id", { ascending: true }).range(from, from + STORE_PAGE_SIZE - 1);
+    if (error) break;
+    const rows = (data ?? []) as { id: string; chain_id: string; name: string; prefecture: string | null }[];
+    out.push(...rows.map((r) => ({ id: r.id, chainId: r.chain_id, name: r.name, prefecture: r.prefecture ?? "" })));
+    if (rows.length < STORE_PAGE_SIZE) break;
+  }
+  return out;
+}
+
+/**
+ * 店舗の値から店舗マスターを一意に特定する。照合は「店舗名」または「系列の名称・別名＋店舗名」の完全一致（正規化後）のみ。
+ * 複数に当たるときは、系列が確定していればその系列の店舗に絞る。それでも一意でなければ null（推測しない）。
+ */
+export function matchStore(texts: string[], stores: StoreEntry[], chains: MasterEntry[], chainHint: string | null): StoreEntry | null {
+  const wanted = new Set(texts.map(nz).filter(Boolean));
+  if (wanted.size === 0) return null;
+  const chainById = new Map(chains.map((c) => [c.id, c]));
+  const hits = stores.filter((s) => {
+    const c = chainById.get(s.chainId);
+    if (!c || c.archived) return false;
+    const base = nz(s.name);
+    if (wanted.has(base)) return true;
+    return [c.name, ...(c.aliases ?? []).map((a) => a.text)].some((n) => nz(n ?? "") && wanted.has(nz(n) + base));
+  });
+  if (hits.length === 1) return hits[0];
+  if (hits.length > 1 && chainHint) {
+    const narrowed = hits.filter((s) => s.chainId === chainHint);
+    if (narrowed.length === 1) return narrowed[0];
+  }
+  return null;
 }
 
 // 旧・新方式の登録案の部品（server/proposals）には依存しない（その部品の入口は静的テストで固定されているため）。同じ規約の小さな複製
@@ -99,7 +140,7 @@ const flexOf = (s: string) => {
   return f ? { precision: f.precision, date: f.date, time: f.time } : { ...EMPTY_FLEX };
 };
 
-interface Resolved { chainId: string | null; chainName: string; storeName: string; productIds: (string | null)[]; names: string[]; flags: string[] }
+interface Resolved { storeId?: string | null; storePrefecture?: string; chainId: string | null; chainName: string; storeName: string; productIds: (string | null)[]; names: string[]; flags: string[] }
 
 /** マスター解決（読み取りのみ）。曖昧（複数候補・似た候補）なら flags に理由を入れる。未登録（none）は公式名が観測済みのため、登録サービスが仮のマスターとして扱う */
 export async function resolveMasters(ctx: RouteContext, i: ValidItem): Promise<Resolved> {
@@ -118,14 +159,38 @@ export async function resolveMasters(ctx: RouteContext, i: ValidItem): Promise<R
     if (r.status === "ambiguous" || r.status === "candidate") flags.push(`srv_master_ambiguous:${label}`);
     return null;
   };
-  let chainId: string | null = null;
-  // 系列が既存マスターで分けられない（店舗の文字列しか無い）ときは、系列名を推測せず仮登録にする
+  // 店舗マスターから系列を解決する（同名の系列があっても、店舗が一意に決まれば系列も決まる）。店舗の読み取りは店舗の値があるときだけ
   const chainRes = resolveName("chain", split.chain, chains);
-  chainId = judge(chainRes, "chain");
-  if (chainRes.status === "none" && !explicitChain) flags.push("srv_master_ambiguous:chain");
+  let store: StoreEntry | null = null;
+  if (storeText) {
+    const hint = chainRes.status === "matched" ? chainRes.match.masterId : null;
+    store = matchStore([storeText, split.store], await ctx.storesOf(), chains, hint);
+  }
+  let chainId: string | null = null;
+  let chainName = split.chain;
+  let storeName = split.store;
+  let storeId: string | null = null;
+  let storePrefecture = "";
+  const storeChain = store ? chains.find((c) => c.id === store.chainId) ?? null : null;
+  // 店舗の系列と、明示された系列名が食い違うときは、上書きせず保留（仮登録）にする
+  const agrees = (r: Resolution, id: string): boolean =>
+    r.status === "matched" ? r.match.masterId === id : r.status === "ambiguous" ? r.matches.some((m) => m.masterId === id) : r.status === "candidate" ? r.candidates.some((c) => c.masterId === id) : false;
+  if (store && storeChain && explicitChain && !agrees(chainRes, store.chainId)) {
+    flags.push("srv_master_ambiguous:chain_store_mismatch");
+  } else if (store && storeChain) {
+    chainId = store.chainId;
+    chainName = storeChain.name;
+    storeName = store.name;
+    storeId = store.id;
+    storePrefecture = store.prefecture;
+  } else {
+    // 系列が既存マスターで分けられない（店舗の文字列しか無い）ときは、系列名を推測せず仮登録にする
+    chainId = judge(chainRes, "chain");
+    if (chainRes.status === "none" && !explicitChain) flags.push("srv_master_ambiguous:chain");
+  }
   const products = names.length ? await ctx.mastersOf("product") : [];
   const productIds = names.map((n) => judge(resolveName("product", n, products), "product"));
-  return { chainId, chainName: split.chain, storeName: split.store, productIds, names, flags };
+  return { storeId, storePrefecture, chainId, chainName, storeName, productIds, names, flags };
 }
 
 /** 検証済みの提案 → 既存の登録フォームの入力。観測（basis=observed）の値だけを使い、不明な項目は推測で埋めない */
@@ -146,7 +211,7 @@ export function buildInput(i: ValidItem, r: Resolved, now: Date): LotteryInput {
   if (!ENUM_RECEIVE.has(receive)) unconfirmed.push("receiveMethod");
   return {
     chain: { id: r.chainId, name: r.chainName },
-    store: storeSelect ? { id: null, name: SELECT_STORE_PLACEHOLDER, prefecture: "" } : { id: null, name: r.storeName, prefecture: "" },
+    store: storeSelect ? { id: null, name: SELECT_STORE_PLACEHOLDER, prefecture: "" } : { id: r.storeId ?? null, name: r.storeName, prefecture: r.storePrefecture ?? "" },
     noStore,
     storeMode: storeSelect ? "select_on_apply" : noStore ? "none" : "fixed",
     selectableStores: selectNames.map((name) => ({ name, prefecture: "" })),
