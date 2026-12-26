@@ -274,16 +274,22 @@ export async function writeRecord(db: Db, householdId: string, c: CandRow, key: 
 export async function routeItem(ctx: RouteContext, i: ValidItem, a: Assessment, ref: ProposalRef): Promise<Route | null> {
   const d = dispositionOf(i.decision, a);
   if (d === "not_applicable") return null;
-  if (d === "provisional") return "provisional";
-  if (d === "held") return "held";
 
   const { db, householdId } = ctx;
   const nowIso = ctx.now.toISOString();
   const { data, error } = await t(db, "collection_candidates").select("id,lottery_id,status,draft").eq("household_id", householdId).eq("id", ref.candidateId).limit(1).maybeSingle();
-  if (error || !data) return "held";
+  if (error || !data) return d === "provisional" ? "provisional" : "held";
   const cand = data as CandRow;
   const recs = recordsOf(cand);
   const prior = recs[ref.key];
+  // 登録済みの抽選（候補に紐付け済み）と一致する提案は、保留・仮登録に残さない。応募状況だけを反映し（呼び出し側）、提案は完了扱いにする（再送でも自動で解消される）
+  if (prior?.action === "duplicate_skipped" && prior.reasons.includes("already_registered_match")) return "skipped";
+  if (cand.lottery_id && !prior && Object.keys(recs).length === 0) {
+    await writeRecord(db, householdId, cand, ref.key, { by: "muse_auto", at: nowIso, proposalId: ref.proposalId, version: ref.version, verified: true, action: "duplicate_skipped", lotteryId: cand.lottery_id, reasons: ["already_registered_match"] });
+    return "skipped";
+  }
+  if (d === "provisional") return "provisional";
+  if (d === "held") return "held";
   // 取り消し済み・登録済み・他の経路で登録済みの候補は、再登録しない（登録済み候補として扱う）
   if (prior?.action === "cancelled" || prior?.action === "registered" || prior?.action === "duplicate_skipped") return "skipped";
   if (cand.lottery_id && Object.keys(recs).length === 0) return "skipped";

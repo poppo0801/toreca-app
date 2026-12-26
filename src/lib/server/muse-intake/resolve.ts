@@ -69,6 +69,8 @@ export async function listMuseHeld(db: Db, householdId: string, limit = 50): Pro
     const cand = byId.get(x.candidate_id);
     const rec = cand?.muse_auto?.[x.proposal_key] ?? null;
     if (rec && DONE.has(rec.action)) continue;
+    // 登録済みの抽選に紐付いた候補（Museの記録が無い）は、保留として残さない（既存の保留分も次の表示で解消される）
+    if (cand?.lottery_id && Object.keys(cand.muse_auto ?? {}).length === 0) continue;
     rows.push({ proposalId: x.id, candidateId: x.candidate_id, key: x.proposal_key, version: x.version, decision: x.decision, verified: x.verified, heldReasons: x.held_reasons ?? [], itemLabel: x.item_label, judgedAt: x.judged_at, brief: briefOf(x), lotteryId: cand?.lottery_id ?? null, doneAction: null });
   }
   return rows;
