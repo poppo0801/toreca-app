@@ -3,7 +3,7 @@ import { legacyMayDecide, loadDecisionEngine } from "@/lib/server/decision-engin
 import { normalizeUrl, parseListing, type AdapterId } from "@/lib/collector/listing";
 import { matchExistingLottery } from "@/lib/collector/crossref";
 import { jstDateString } from "@/lib/datetime";
-import { loadAppData } from "@/lib/server/lottery-service";
+import { loadAppDataLite } from "@/lib/server/lottery-service";
 import { appendSourceUrl, bumpStats, WEB_LIST_MAX_BYTES, type CollectDeps } from "@/lib/server/collector/run";
 import type { AppData } from "@/types/domain";
 import { fetchRespectingRobots } from "@/lib/server/safe-fetch";
@@ -72,7 +72,7 @@ export async function enrichFromListings(deps: CollectDeps, opts: { max: number 
       const hints = (q as { hints?: { deadlineIso?: string | null; deadlineDate?: string | null } }).hints;
       const dueDate = hints?.deadlineIso ? jstDateString(new Date(hints.deadlineIso)) : (hints?.deadlineDate ?? null);
       if (e.fields) {
-        appData ??= await loadAppData(db, householdId);
+        appData ??= await loadAppDataLite(db, householdId);
         const m = matchExistingLottery({ store: e.fields.store, product: e.fields.product, dueDate }, appData);
         if (m) {
           const nowIso = deps.now.toISOString();

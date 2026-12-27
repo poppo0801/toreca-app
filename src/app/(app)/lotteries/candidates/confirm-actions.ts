@@ -1,7 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { currentHouseholdId, loadAppData, saveLottery, type Db } from "@/lib/server/lottery-service";
+import { currentHouseholdId, loadAppDataLite, saveLottery, type Db } from "@/lib/server/lottery-service";
 import type { LotteryInput } from "@/lib/lottery-input";
 import { appendSourceUrl } from "@/lib/server/collector/run";
 import { checkConfirmable, draftFromProposal, linkProposalToLottery, candidateConfirmEnabled, saveProposalLottery, type ConfirmCheck } from "@/lib/server/proposals/confirm";
@@ -39,7 +39,7 @@ export async function prepareConfirmAction(input: { proposalId: string; version:
   let draft: LotteryDraft | null = null;
   if (check.ok) {
     // 最終判断があれば、その系列・店舗・商品をそのままフォームに入れる（無ければ調査の値）
-    const data = await loadAppData(c.db, c.householdId);
+    const data = await loadAppDataLite(c.db, c.householdId);
     const cand = ((await c.db.from("collection_candidates").select("draft,source_url").eq("id", row.candidate_id).maybeSingle()).data ?? null) as { draft: unknown; source_url: string | null } | null;
     const now = new Date();
     draft = draftFromProposal(row, data, now, cand?.source_url ?? undefined);
@@ -73,7 +73,7 @@ export async function saveProposalLotteryAction(input: { proposalId: string; ver
     input: input.input,
     ack: !!input.ack,
     actor: c.userId,
-    loadData: (db, hid) => loadAppData(db, hid),
+    loadData: (db, hid) => loadAppDataLite(db, hid),
     save: async (db, hid, li, actor) => {
       void actor; // 排他の印にだけ使う（利用者のID。プロフィールIDではないので、抽選の更新者には入れない）
       const saved = await saveLottery(db, hid, null, { ...li, isManaged: false, applications: [] }, null);

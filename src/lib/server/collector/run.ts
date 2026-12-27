@@ -17,7 +17,7 @@ import { storeDistance } from "@/lib/store-distance";
 import { extractFromRequest, runExtraction, type ExtractResult } from "@/lib/server/lottery-extract-service";
 import { estimateCostJpy as estimateAiCostJpy, USD_JPY_ESTIMATE } from "@/lib/ai-cost";
 import { monthBudget } from "@/lib/server/ai-budget";
-import { loadAppData, saveLottery, type Db } from "@/lib/server/lottery-service";
+import { loadAppDataLite, saveLottery, type Db } from "@/lib/server/lottery-service";
 import { fetchXPost } from "@/lib/server/x-source";
 import { fetchRespectingRobots, type SafeFetchResult } from "@/lib/server/safe-fetch";
 import { fetchXImage, type XClient } from "@/lib/server/collector/x-client";
@@ -1480,7 +1480,7 @@ export async function runCollection(deps: CollectDeps): Promise<CollectOutcome> 
     let sources = ((srcRes.data ?? []) as unknown as SourceRow[]).filter((s) => s.enabled && (!deps.onlySourceIds || deps.onlySourceIds.includes(s.id)));
     // 定期収集は、スロットで未取得の収集元だけ（手動収集の last_attempt_at には左右されない）
     if (deps.scheduled) sources = sources.filter((s) => deps.scheduled!.sourceIds.includes(s.id));
-    const data = await loadAppData(db, householdId);
+    const data = await loadAppDataLite(db, householdId);
     // AI読み取りは、1回の上限・月額予算（予約つき）・1時間の速度制限を守る。日次の件数上限はない
     const allow = await aiAllowance(deps, settings.max_ai_per_run);
     if (allow.note) notices.push(allow.note);
@@ -1895,7 +1895,7 @@ export async function processQueue(deps: CollectDeps, ctx: QueueCtx): Promise<Qu
       if (r.registered) {
         out.registered++;
         // 登録した抽選を、以降の重複検出に反映する(同じ回の中で同じ抽選を二重に登録しない)
-        data = await loadAppData(db, householdId);
+        data = await loadAppDataLite(db, householdId);
       }
     }
     // 連続失敗の自動停止: バッチ全体がAI側の失敗なら加算、1件でも成功したらリセット
@@ -2025,12 +2025,15 @@ export async function runWorker(deps: CollectDeps): Promise<WorkerOutcome> {
   const runId = ins.data.id;
   try {
     const cond = conditionsFromRow(settings as unknown as Record<string, unknown>);
-    const data = await loadAppData(db, householdId);
+    // 解析待ちが無い回（再確認だけの回）は全件読みをしない（5分ごとの無駄な読み取りを避ける。Egress削減 #258）。メモ照合は必要なときだけ自分で読む
+    const data = hasWork ? await loadAppDataLite(db, householdId) : null;
     // 月額予算（予約つき）と1時間の速度制限。日次の件数上限はない
     const allow = await aiAllowance(deps, settings.worker_batch);
     let stopReason: string | null = allow.stop === "budget" ? "今月のAI予算に達したため停止しています" : allow.note || null;
-    await runMemoPass(deps, { data }).catch(() => undefined);
-    const q = await processQueue(deps, { settings, cond, data, aiLeft: allow.allowed, timeLeft, perBatch: AI_CONCURRENCY });
+    await runMemoPass(deps, data ? { data } : {}).catch(() => undefined);
+    const q = data
+      ? await processQueue(deps, { settings, cond, data, aiLeft: allow.allowed, timeLeft, perBatch: AI_CONCURRENCY })
+      : { aiCalls: 0, registered: 0, screened: 0, skipped: 0, processed: 0, queued: 0, stopReason: null as string | null };
     stopReason = q.stopReason ?? stopReason;
     const rc = timeLeft() > 12_000 ? await recheckPages(deps, { max: 8, recheckHours: settings.recheck_hours, timeLeft }) : { checked: 0, changed: 0 };
     await db
