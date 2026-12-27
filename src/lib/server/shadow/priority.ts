@@ -87,8 +87,11 @@ export async function prioritizeShadowQueue(db: unknown, now: Date, limit = 120)
     const jobs = (q.data ?? []) as { id: string; household_id: string; candidate_id: string; created_at: string; next_run_at: string; last_error: string | null }[];
     if (!jobs.length) return out;
     const ids = [...new Set(jobs.map((j) => j.candidate_id))];
-    const cands = ((await t("collection_candidates").select("id,status,draft,due_at").in("id", ids)).data ?? []) as { id: string; status: string | null; due_at?: string | null; draft: { input?: { applyDeadline?: { date?: string | null } }; triage?: { deadline?: string | null } } | null }[];
-    const props = ((await t("registration_proposals").select("candidate_id,decision,verified,end_reason,held_reasons,fields").eq("mode", "real").is("superseded_at", null).in("candidate_id", ids)).data ?? []) as PropRow[];
+    // Egress削減(#258): draft 全体・fields 全体は読まず、締切の部分だけを読む
+    const slim = ((await t("collection_candidates").select("id,status,due_at,dl:draft->input->applyDeadline->>date,tdl:draft->triage->>deadline").in("id", ids)).data ?? []) as { id: string; status: string | null; due_at?: string | null; dl: string | null; tdl: string | null }[];
+    const cands = slim.map((r) => ({ id: r.id, status: r.status, due_at: r.due_at, draft: { input: { applyDeadline: { date: r.dl } }, triage: { deadline: r.tdl } } }));
+    const propsRaw = ((await t("registration_proposals").select("candidate_id,decision,verified,end_reason,held_reasons,dl:fields->deadline->>value").eq("mode", "real").is("superseded_at", null).in("candidate_id", ids)).data ?? []) as (Omit<PropRow, "fields"> & { dl: string | null })[];
+    const props: PropRow[] = propsRaw.map(({ dl, ...r }) => ({ ...r, fields: { deadline: { value: dl } } }));
     const byCand = new Map<string, PropRow[]>();
     for (const p of props) byCand.set(p.candidate_id, [...(byCand.get(p.candidate_id) ?? []), p]);
     const byId = new Map(cands.map((c) => [c.id, c]));
