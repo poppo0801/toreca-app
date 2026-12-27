@@ -1,11 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { sameTarget, targetHashOf } from "./service";
+import { FIELD_KEYS } from "@/lib/judgment/xsource/lottery-fields";
 import { proposalKeyOf, validateItem, type ValidItem } from "./validate";
 
 const obs = (value: string) => ({ value, basis: "observed", quote: "合成の引用", evidence_url: "https://shop.example.invalid/p" });
 const mk = (fields: Record<string, unknown>): ValidItem => {
   // item_no 省略（=1）・同じURL: 同じ候補・同じ提案キーになる条件
-  const v = validateItem({ source_url: "https://shop.example.invalid/p", decision: "register", apply_unit: "one_form_one", apply_unit_basis: "observed", fields });
+  // 登録は全項目の申告が必須。指定外の項目は「不明・記載なし」で埋める
+  const all: Record<string, unknown> = {};
+  for (const k of FIELD_KEYS) all[k] = { value: null, basis: "unknown", absence: "not_stated" };
+  const v = validateItem({ source_url: "https://shop.example.invalid/p", decision: "register", apply_unit: "one_form_one", apply_unit_basis: "observed", fields: { ...all, ...fields } });
   if (!v.ok) throw new Error(v.reason);
   return v.item;
 };
