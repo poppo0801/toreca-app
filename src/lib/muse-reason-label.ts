@@ -1,6 +1,6 @@
 /** Muse取込の保留理由コード（srv_… 等）を、利用者向けの日本語にする。未知のコードは内部コードを出さず「確認が必要な項目があります」 */
 const FIELD: Record<string, string> = {
-  product: "商品", store: "店舗", chain: "系列", deadline: "応募締切", apply_start: "応募開始", result_at: "当選発表日",
+  product: "商品", store: "店舗", chain: "系列", deadline: "応募締切", apply_start: "応募開始", result_at: "当選発表日", purchase_end: "購入期限",
   apply_method: "応募方法", quantity: "口数", conditions: "応募条件", apply_unit: "応募単位", target_stores: "対象店舗",
   receive_method: "受取方法", per_person_limit: "1人あたりの上限",
 };
@@ -32,7 +32,8 @@ const FIXED: Record<string, string> = {
 
 export function museReasonLabel(code: string): string {
   if (FIXED[code]) return FIXED[code];
-  const m = /^srv_(missing|not_observed|unknown):(.+)$/.exec(code);
+  const m = /^srv_(missing|not_observed|unknown|unreadable):(.+)$/.exec(code);
+  if (m && m[1] === "unreadable") return `${fieldLabel(m[2])}を読み取れていません（取得・確認できない）`;
   if (m) return m[1] === "missing" ? `${fieldLabel(m[2])}が未確認です` : m[1] === "not_observed" ? `${fieldLabel(m[2])}が推測のため確認が必要です` : "確認できていない項目があります";
   if (code.startsWith("srv_master_ambiguous")) return code.endsWith("product") ? "商品を登録済みの商品と特定できません" : "系列・店舗を登録済みのマスターと特定できません";
   if (code.startsWith("srv_app_")) return "応募状況を反映できませんでした";

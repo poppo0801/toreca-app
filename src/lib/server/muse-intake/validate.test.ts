@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { dedupeKeyOf, inputHashOf, requestHashOf, validateEnvelope, validateItem } from "./validate";
+import { FIELD_KEYS } from "@/lib/judgment/xsource/lottery-fields";
+import { withAllFields } from "./test-fixtures";
 
-const base = () => ({ source_url: "https://example.invalid/a?utm_source=x", decision: "tentative", fields: { store: { value: "テスト店", basis: "observed", quote: "テスト店で抽選" } } });
+const base = () => withAllFields({ source_url: "https://example.invalid/a?utm_source=x", decision: "tentative", fields: { store: { value: "テスト店", basis: "observed", quote: "テスト店で抽選" } } });
 const ok = (o: unknown) => {
   const r = validateItem(o);
   if (!r.ok) throw new Error(r.reason);
@@ -42,10 +44,35 @@ describe("I2 validateItem（合成データ）", () => {
   it("fields: キー許可リスト・observedは根拠必須", () => {
     expect(reason({ ...base(), fields: { evil: { value: "x", basis: "unknown" } } })).toBe("invalid_field_key");
     expect(reason({ ...base(), fields: { store: { value: "x", basis: "observed" } } })).toBe("observed_needs_evidence");
-    expect(reason({ ...base(), fields: { store: { value: "x", basis: "observed", evidence_url: "https://example.invalid/e" } } })).toBe("ok");
+    expect(reason({ ...base(), fields: { ...base().fields, store: { value: "x", basis: "observed", evidence_url: "https://example.invalid/e" } } })).toBe("ok");
     expect(reason({ ...base(), fields: { store: { value: "x", basis: "guess" } } })).toBe("invalid_basis");
     expect(reason({ ...base(), fields: { apply_unit: { value: "zzz", basis: "unknown" } } })).toBe("invalid_field_value");
     expect(reason({ ...base(), fields: { store: { value: "x", basis: "inferred", absence: "??" } } })).toBe("invalid_absence");
+  });
+});
+
+describe("P0-1 全項目申告の強制", () => {
+  it("全24キーが揃い、値の無い項目に absence があれば通過", () => {
+    expect(reason(base())).toBe("ok");
+    expect(Object.keys(base().fields)).toHaveLength(FIELD_KEYS.length);
+  });
+  it("キー欠落は invalid_fields（register / tentative）", () => {
+    for (const decision of ["register", "tentative"]) {
+      const f: Record<string, unknown> = { ...base().fields };
+      delete f.price;
+      expect(reason({ ...base(), decision, fields: f })).toBe("invalid_fields");
+    }
+  });
+  it("absence の無い unknown は invalid_fields", () => {
+    const f = { ...base().fields, result_at: { value: null, basis: "unknown" } };
+    expect(reason({ ...base(), fields: f })).toBe("invalid_fields");
+  });
+  it("値が無いのに basis=unknown でない申告も invalid_fields", () => {
+    const f = { ...base().fields, price: { value: null, basis: "inferred", absence: "not_stated" } };
+    expect(reason({ ...base(), fields: f })).toBe("invalid_fields");
+  });
+  it("exclude / none は全項目申告を要求しない", () => {
+    expect(reason({ ...base(), decision: "exclude", fields: {} })).toBe("ok");
   });
 });
 

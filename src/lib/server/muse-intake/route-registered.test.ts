@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { routeItem, RouteContext } from "./register";
 import { assessItem } from "./sufficiency";
-import { validateItem } from "./validate";
+import { validateFull } from "./test-fixtures";
 
 type Row = Record<string, unknown>;
 function fakeDb(tables: Record<string, Row[]>) {
@@ -29,7 +29,7 @@ function fakeDb(tables: Record<string, Row[]>) {
 describe("登録済みの抽選と一致した提案（合成データ）", () => {
   const NOW = new Date("2027-01-10T00:00:00+09:00");
   // 根拠が不足している（保留になる）提案
-  const v = validateItem({ source_url: "https://x.com/a/status/1", decision: "register", fields: {} });
+  const v = validateFull({ source_url: "https://x.com/a/status/1", decision: "register", fields: {} });
   if (!v.ok) throw new Error(v.reason);
   const ref = { candidateId: "K1", key: "k1", proposalId: "P1", version: 1 };
 
@@ -48,7 +48,7 @@ describe("登録済みの抽選と一致した提案（合成データ）", () =
 
   it("登録済みと一致したとき、未確認の発表日・購入期間だけを既存抽選へ補完する（既存値は上書きしない）", async () => {
     const obs = (value: string) => ({ value, basis: "observed", quote: "合成の引用", evidence_url: "https://x.com/a/status/1" });
-    const fv = validateItem({ source_url: "https://x.com/a/status/1", decision: "register", fields: { result_at: obs("2026-12-25"), purchase_start: obs("2026-12-27"), purchase_end: obs("2026-12-29"), deadline: obs("2026-12-20") } });
+    const fv = validateFull({ source_url: "https://x.com/a/status/1", decision: "register", fields: { result_at: obs("2026-12-25"), purchase_start: obs("2026-12-27"), purchase_end: obs("2026-12-29"), deadline: obs("2026-12-20") } });
     if (!fv.ok) throw new Error(fv.reason);
     const tables = {
       collection_candidates: [{ id: "K1", household_id: "hh", lottery_id: "L1", status: "pending", draft: {} }],

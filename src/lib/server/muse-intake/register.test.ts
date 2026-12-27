@@ -2,11 +2,12 @@ import { describe, expect, it } from "vitest";
 import { lotteryInputSchema } from "@/lib/lottery-input";
 import { buildInput, matchStore, museDedupeKey, productNames, resolveMasters, RouteContext, splitChainStore, type StoreEntry } from "./register";
 import type { Db } from "@/lib/server/lottery-service";
-import { validateItem, type ValidItem } from "./validate";
+import type { ValidItem } from "./validate";
+import { validateFull } from "./test-fixtures";
 
 const obs = (value: string) => ({ value, basis: "observed", quote: "合成の引用", evidence_url: "https://shop.example.invalid/n" });
 const item = (fields: Record<string, unknown>, over: Record<string, unknown> = {}): ValidItem => {
-  const v = validateItem({ source_url: "https://shop.example.invalid/n", decision: "register", apply_unit: "one_form_one", apply_unit_basis: "observed", fields, ...over });
+  const v = validateFull({ source_url: "https://shop.example.invalid/n", decision: "register", apply_unit: "one_form_one", apply_unit_basis: "observed", fields, ...over });
   if (!v.ok) throw new Error(v.reason);
   return v.item;
 };

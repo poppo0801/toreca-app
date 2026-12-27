@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { assessItem, dispositionOf, mergeHeldReasons, parseFlex } from "./sufficiency";
-import { validateItem, type ValidItem } from "./validate";
+import type { ValidItem } from "./validate";
+import { validateFull } from "./test-fixtures";
 
 const NOW = new Date("2027-01-10T00:00:00+09:00");
 const obs = (value: string, url = "https://shop.example.invalid/notice") => ({ value, basis: "observed", quote: "合成の引用", evidence_url: url });
@@ -20,7 +21,7 @@ const base = (over: Record<string, unknown> = {}, fieldOver: Record<string, unkn
   ...over,
 });
 const item = (over: Record<string, unknown> = {}, fieldOver: Record<string, unknown> = {}): ValidItem => {
-  const v = validateItem(base(over, fieldOver));
+  const v = validateFull(base(over, fieldOver));
   if (!v.ok) throw new Error(`fixture invalid: ${v.reason}`);
   return v.item;
 };
@@ -37,7 +38,7 @@ describe("I3: 十分基準の再検証", () => {
   it.each(["product", "store", "deadline", "apply_method"])("必須項目 %s を欠くと保留", (k) => {
     const f = base().fields as Record<string, unknown>;
     delete f[k];
-    const v = validateItem({ ...base(), fields: f });
+    const v = validateFull({ ...base(), fields: f });
     if (!v.ok) throw new Error(v.reason);
     const a = run(v.item);
     expect(a.reasons).toContain(`srv_missing:${k}`);
@@ -52,7 +53,7 @@ describe("I3: 十分基準の再検証", () => {
   it("X投稿のみを根拠とする案件は保留（クライアントの decision=register でも本登録しない）", () => {
     const x = "https://x.com/synthetic/status/1";
     const f = Object.fromEntries(Object.entries(base().fields).map(([k, v]) => [k, { ...(v as object), evidence_url: x }]));
-    const v = validateItem({ ...base({ source_url: x, x_post_id: "123" }), fields: f });
+    const v = validateFull({ ...base({ source_url: x, x_post_id: "123" }), fields: f });
     if (!v.ok) throw new Error(v.reason);
     const a = run(v.item);
     expect(a.reasons).toContain("srv_x_only_source");
@@ -76,7 +77,7 @@ describe("I3: 十分基準の再検証", () => {
   it("対象地域の確認が無ければ保留", () => {
     const f = base().fields as Record<string, unknown>;
     delete f.sales_channel;
-    const v = validateItem({ ...base(), fields: f });
+    const v = validateFull({ ...base(), fields: f });
     if (!v.ok) throw new Error(v.reason);
     expect(run(v.item).reasons).toContain("srv_region_unconfirmed");
   });
