@@ -313,12 +313,22 @@ const FILL_COLUMNS: { field: string; p: string; d: string; at: string }[] = [
  */
 export async function fillMissingDates(ctx: RouteContext, lotteryId: string, i: ValidItem): Promise<number> {
   const wanted = FILL_COLUMNS.map((c) => ({ c, v: flexOf(obsValue(i, c.field)) })).filter((x) => x.v.precision !== "unknown");
-  if (wanted.length === 0) return 0;
+  // 方法・条件（応募方法・受取方法・発表方法・応募条件）も、既存の抽選が未確認/空のときだけ補完する
+  const apply = obsValue(i, "apply_method");
+  const receive = obsValue(i, "receive_method");
+  const textWanted = {
+    apply_method: ENUM_APPLY.has(apply) ? apply : "",
+    receive_method: ENUM_RECEIVE.has(receive) ? receive : "",
+    announcement_method: obsValue(i, "result_method").slice(0, 200),
+    conditions_text: obsValue(i, "conditions").slice(0, 2000),
+  };
+  const textKeys = (Object.keys(textWanted) as (keyof typeof textWanted)[]).filter((k) => textWanted[k]);
+  if (wanted.length === 0 && textKeys.length === 0) return 0;
   if (!(await ctx.autoGate()).on) return 0;
   const { db, householdId } = ctx;
-  const cols = ["archived_at", ...FILL_COLUMNS.map((c) => c.p)].join(",");
+  const cols = ["archived_at", "unconfirmed_fields", ...textKeys, ...FILL_COLUMNS.map((c) => c.p)].join(",");
   const cur = await t(db, "lotteries").select(cols).eq("household_id", householdId).eq("id", lotteryId).limit(1).maybeSingle();
-  const row = cur.data as Record<string, string | null> | null;
+  const row = cur.data as Record<string, string | string[] | null> | null;
   if (cur.error || !row || row.archived_at) return 0;
   const patch: Record<string, unknown> = {};
   for (const { c, v } of wanted) {
@@ -328,9 +338,20 @@ export async function fillMissingDates(ctx: RouteContext, lotteryId: string, i: 
     patch[c.d] = db2.date;
     patch[c.at] = db2.at;
   }
+  const dateCount = Object.keys(patch).length / 3;
+  const unc = new Set(((row.unconfirmed_fields as string[] | null) ?? []));
+  for (const k of textKeys) {
+    const cur2 = row[k];
+    const empty = cur2 == null || cur2 === "" || cur2 === "unknown";
+    if (!empty) continue;
+    patch[k] = textWanted[k];
+    if (k === "apply_method") unc.delete("applyMethod");
+    if (k === "receive_method") unc.delete("receiveMethod");
+  }
   if (Object.keys(patch).length === 0) return 0;
+  if (unc.size !== ((row.unconfirmed_fields as string[] | null) ?? []).length) patch.unconfirmed_fields = [...unc];
   const up = await t(db, "lotteries").update(patch).eq("household_id", householdId).eq("id", lotteryId);
-  return up.error ? 0 : Object.keys(patch).length / 3;
+  return up.error ? 0 : dateCount + textKeys.filter((k) => k in patch).length;
 }
 
 /** 振り分け。十分な案件だけが本登録に進む（スイッチ・取り消し・重複・マスターの曖昧さの確認を通ったものだけ） */
