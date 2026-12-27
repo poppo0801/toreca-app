@@ -162,6 +162,15 @@ export function validateItem(raw: unknown): { ok: true; item: ValidItem } | { ok
     fields[k] = { value, basis: v.basis as Basis, quote, evidence, evidence_url: evidenceUrl, ...(v.absence ? { absence: v.absence as string } : {}) };
   }
   if (JSON.stringify(fields).length > 15000) return bad("fields_too_large");
+  // 登録（register）・仮登録（tentative）は全項目の申告が必須。キー欠落・「不明なのに記載状態（absence）が無い」申告は受け付けない
+  if (raw.decision === "register" || raw.decision === "tentative") {
+    for (const key of FIELD_KEYS) {
+      const f = fields[key];
+      if (!f) return bad("invalid_fields");
+      const empty = f.value === null || !f.value.trim();
+      if (empty && (f.basis !== "unknown" || !f.absence)) return bad("invalid_fields");
+    }
+  }
 
   return {
     ok: true,

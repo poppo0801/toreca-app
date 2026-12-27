@@ -143,6 +143,11 @@ const obsValue = (i: ValidItem, k: string): string => {
   const f: MuseField | undefined = i.fields[k];
   return observed(f) ? f.value.trim() : "";
 };
+/** 「店名（東京都）」形式の末尾の都道府県を分ける（無ければ都道府県は空） */
+export function splitPrefecture(text: string): { name: string; prefecture: string } {
+  const m = /^(.+?)\s*[（(]\s*(北海道|東京都|京都府|大阪府|[^）)]{2,3}県)\s*[）)]$/.exec(text);
+  return m ? { name: m[1].trim().slice(0, 80), prefecture: m[2] } : { name: text.slice(0, 80), prefecture: "" };
+}
 const flexOf = (s: string) => {
   const f = parseFlex(s);
   return f ? { precision: f.precision, date: f.date, time: f.time } : { ...EMPTY_FLEX };
@@ -204,16 +209,24 @@ export async function resolveMasters(ctx: RouteContext, i: ValidItem): Promise<R
 /** 検証済みの提案 → 既存の登録フォームの入力。観測（basis=observed）の値だけを使い、不明な項目は推測で埋めない */
 export function buildInput(i: ValidItem, r: Resolved, now: Date): LotteryInput {
   const v = (k: string) => obsValue(i, k);
-  const selectNames = i.applyUnit === "store_select" ? v("target_stores").split(/[、,，／/\n]+/).map((x) => x.trim()).filter(Boolean).slice(0, 200) : [];
+  const selectNames = i.applyUnit === "store_select" ? v("target_stores").split(/[、,，／/\n]+/).map((x) => x.trim()).filter(Boolean).slice(0, 200).map(splitPrefecture) : [];
   const apply = v("apply_method");
   const receive = v("receive_method");
   const limit = /^\d+$/.test(v("per_person_limit")) ? Math.min(99, Math.max(1, Number(v("per_person_limit")))) : 1;
   const qtyKnown = /^\d+$/.test(v("quantity"));
   const start = parseFlex(v("apply_start"));
-  const urls = [...new Set([...(i.sourceUrl ? [i.sourceUrl] : []), ...i.sourceUrls])].filter((u) => u.length <= 2000).slice(0, 10);
+  const apiUrl = v("apply_url");
+  const applyUrlOk = /^https?:\/\/\S+$/i.test(apiUrl) && apiUrl.length <= 2000;
+  // 応募先URLも情報源URL一覧に含める（項目の申告だけで落とさない）
+  const urls = [...new Set([...(i.sourceUrl ? [i.sourceUrl] : []), ...i.sourceUrls, ...(applyUrlOk ? [apiUrl] : [])])].filter((u) => u.length <= 2000).slice(0, 10);
   const storeSelect = i.applyUnit === "store_select";
   const noStore = !storeSelect && !r.storeName;
-  const apiUrl = v("apply_url");
+  const receiveStart = flexOf(v("receive_start"));
+  const receiveDeadline = flexOf(v("receive_end"));
+  const hasReceive = receiveStart.precision !== "unknown" || receiveDeadline.precision !== "unknown";
+  const resultEnd = parseFlex(v("result_end"));
+  const price = v("price");
+  const place = v("receive_place");
   const unconfirmed: ("applyMethod" | "receiveMethod" | "limitBasis")[] = ["limitBasis"];
   if (!ENUM_APPLY.has(apply)) unconfirmed.push("applyMethod");
   if (!ENUM_RECEIVE.has(receive)) unconfirmed.push("receiveMethod");
@@ -222,7 +235,7 @@ export function buildInput(i: ValidItem, r: Resolved, now: Date): LotteryInput {
     store: storeSelect ? { id: null, name: SELECT_STORE_PLACEHOLDER, prefecture: "" } : { id: r.storeId ?? null, name: r.storeName, prefecture: r.storePrefecture ?? "" },
     noStore,
     storeMode: storeSelect ? "select_on_apply" : noStore ? "none" : "fixed",
-    selectableStores: selectNames.map((name) => ({ name, prefecture: "" })),
+    selectableStores: selectNames,
     multiMode: "single",
     campaignId: null,
     newCampaign: null,
@@ -230,12 +243,13 @@ export function buildInput(i: ValidItem, r: Resolved, now: Date): LotteryInput {
     applyStart: flexOf(v("apply_start")),
     applyDeadline: flexOf(v("deadline")),
     resultDate: flexOf(v("result_at")),
-    resultEndDate: "",
+    resultEndDate: resultEnd?.date ?? "",
     procedureStart: flexOf(v("purchase_start")),
     procedureDeadline: flexOf(v("purchase_end")),
-    receiveStart: flexOf(v("receive_start")),
-    receiveDeadline: flexOf(v("receive_end")),
-    procedureSplit: false,
+    receiveStart,
+    receiveDeadline,
+    // 受取の期間がある場合は、購入と受取を分けて保存する
+    procedureSplit: hasReceive,
     lotteryKind: "normal",
     validUntil: "",
     receiveMethod: ENUM_RECEIVE.has(receive) ? (receive as "store" | "shipping" | "either") : "unknown",
@@ -249,12 +263,13 @@ export function buildInput(i: ValidItem, r: Resolved, now: Date): LotteryInput {
     requirementTags: [],
     requirementLogic: "and",
     requirementDetails: {},
-    announcementUrl: /^https?:\/\/\S+$/i.test(apiUrl) && apiUrl.length <= 2000 ? apiUrl : "",
+    announcementUrl: applyUrlOk ? apiUrl : "",
     sourceUrls: urls,
     eventState: start && new Date(`${start.date}T${start.precision === "date_time" ? start.time : "00:00"}:00+09:00`).getTime() <= now.getTime() ? "open" : "before",
     limitBasis: "unknown",
     limitMaxCount: limit,
-    memo: qtyKnown ? "Muse自動本登録" : "Muse自動本登録。数量・単位は未確認（登録値は仮置き）",
+    // 価格・受取場所は専用の列が無いため、メモに明記して詳細で確認できるようにする
+    memo: [qtyKnown ? "Muse自動本登録" : "Muse自動本登録。数量・単位は未確認（登録値は仮置き）", price ? `価格: ${price}` : "", place ? `受取場所: ${place}` : ""].filter(Boolean).join("\n").slice(0, 2000),
     isManaged: false,
     applications: [],
     appliedAt: "",
@@ -305,6 +320,8 @@ const FILL_COLUMNS: { field: string; p: string; d: string; at: string }[] = [
   { field: "result_at", p: "result_precision", d: "result_date", at: "result_at" },
   { field: "purchase_start", p: "procedure_start_precision", d: "procedure_start_date", at: "procedure_start_at" },
   { field: "purchase_end", p: "procedure_deadline_precision", d: "procedure_deadline_date", at: "procedure_deadline_at" },
+  { field: "receive_start", p: "receive_start_precision", d: "receive_start_date", at: "receive_start_at" },
+  { field: "receive_end", p: "receive_deadline_precision", d: "receive_deadline_date", at: "receive_deadline_at" },
 ];
 
 /**
@@ -313,7 +330,7 @@ const FILL_COLUMNS: { field: string; p: string; d: string; at: string }[] = [
  */
 export async function fillMissingDates(ctx: RouteContext, lotteryId: string, i: ValidItem): Promise<number> {
   const wanted = FILL_COLUMNS.map((c) => ({ c, v: flexOf(obsValue(i, c.field)) })).filter((x) => x.v.precision !== "unknown");
-  if (wanted.length === 0) return 0;
+  if (wanted.length === 0 && !parseFlex(obsValue(i, "result_end"))) return 0;
   if (!(await ctx.autoGate()).on) return 0;
   const { db, householdId } = ctx;
   const cols = ["archived_at", ...FILL_COLUMNS.map((c) => c.p)].join(",");
@@ -321,6 +338,12 @@ export async function fillMissingDates(ctx: RouteContext, lotteryId: string, i: 
   const row = cur.data as Record<string, string | null> | null;
   if (cur.error || !row || row.archived_at) return 0;
   const patch: Record<string, unknown> = {};
+  // 発表の終わり（日付のみの列）。既存が空のときだけ補う
+  const endV = parseFlex(obsValue(i, "result_end"));
+  if (endV) {
+    const r2 = await t(db, "lotteries").select("result_end_date").eq("household_id", householdId).eq("id", lotteryId).limit(1).maybeSingle();
+    if (!r2.error && r2.data && !(r2.data as { result_end_date: string | null }).result_end_date) patch.result_end_date = endV.date;
+  }
   for (const { c, v } of wanted) {
     if (row[c.p] !== "unknown") continue;
     const db2 = flexInputToDb(v);
@@ -330,7 +353,7 @@ export async function fillMissingDates(ctx: RouteContext, lotteryId: string, i: 
   }
   if (Object.keys(patch).length === 0) return 0;
   const up = await t(db, "lotteries").update(patch).eq("household_id", householdId).eq("id", lotteryId);
-  return up.error ? 0 : Object.keys(patch).length / 3;
+  return up.error ? 0 : Math.ceil(Object.keys(patch).length / 3);
 }
 
 /** 振り分け。十分な案件だけが本登録に進む（スイッチ・取り消し・重複・マスターの曖昧さの確認を通ったものだけ） */

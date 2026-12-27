@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { validateItem, inputHashOf } from "./validate";
+import { inputHashOf } from "./validate";
+import { validateFull } from "./test-fixtures";
 
 const setApplied = vi.fn();
 vi.mock("@/lib/server/lottery-service", () => ({ setApplied: (...a: unknown[]) => setApplied(...a) }));
@@ -56,12 +57,12 @@ const mockInsert = (tables: ReturnType<typeof world>) =>
 describe("Muse取込: 応募状況の反映（合成データ）", () => {
   it("検証: 任意項目・状態は applied/won/lost・重複応募者と purchased は拒否・未指定の入力ハッシュは従来と同じ", () => {
     const base = { source_url: "https://shop.example.invalid/a", decision: "none", fields: {} };
-    const ok = (a: unknown) => validateItem({ ...base, applications: a });
+    const ok = (a: unknown) => validateFull({ ...base, applications: a });
     expect(ok([{ applicant: "はとむぎ", status: "applied", applied_at: "2027-01-05T10:30" }]).ok).toBe(true);
     for (const bad of [[{ applicant: "はとむぎ", status: "purchased" }], [{ applicant: "a", status: "won" }, { applicant: "a", status: "lost" }], [{ applicant: "", status: "won" }], [{ applicant: "a", status: "won", x: 1 }], [{ applicant: "a", status: "won", applied_at: "昨日" }], "x"]) {
       expect(ok(bad)).toEqual({ ok: false, reason: "invalid_applications" });
     }
-    const a = validateItem(base), b = validateItem({ ...base, applications: [] });
+    const a = validateFull(base), b = validateFull({ ...base, applications: [] });
     if (!a.ok || !b.ok) throw new Error("x");
     expect(inputHashOf(a.item)).toBe(inputHashOf(b.item));
   });
@@ -110,7 +111,7 @@ describe("Muse取込: 応募状況の反映（合成データ）", () => {
   it("登録済み抽選への後付け: 候補から抽選を特定し、食い違いは候補の理由に残す。スイッチOFF・抽選未確定は書かない", async () => {
     const w = world();
     mockInsert(w);
-    const item = validateItem({ source_url: "https://shop.example.invalid/a", decision: "register", fields: {}, applications: [{ applicant: "はとむぎ", status: "applied" }] });
+    const item = validateFull({ source_url: "https://shop.example.invalid/a", decision: "register", fields: {}, applications: [{ applicant: "はとむぎ", status: "applied" }] });
     if (!item.ok) throw new Error(item.reason);
     const ref = { candidateId: "K1", key: "k", proposalId: "pp", version: 2 };
     expect(await applyForItem(ctx(w, false), item.item, ref)).toMatchObject({ pending: true, applied: 0 });
@@ -125,7 +126,7 @@ describe("Muse取込: 応募状況の反映（合成データ）", () => {
     w.collection_candidates[0] = { ...cand, lottery_id: null, draft: { museAuto: {} } } as never;
     expect(await applyForItem(ctx(w), item.item, ref)).toMatchObject({ pending: true });
     // 応募状況の指定が無ければ何もしない
-    const none = validateItem({ source_url: "https://shop.example.invalid/a", decision: "none", fields: {} });
+    const none = validateFull({ source_url: "https://shop.example.invalid/a", decision: "none", fields: {} });
     if (!none.ok) throw new Error("x");
     expect(await applyForItem(ctx(w), none.item, ref)).toBeNull();
   });

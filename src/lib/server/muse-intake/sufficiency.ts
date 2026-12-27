@@ -14,6 +14,9 @@ export type UrlStatus = "url_from_item" | "short_unexpanded" | "shared_only_unve
 
 /** 本登録に必要な項目（fields のキー）。数量・価格などは含めない（不明のまま登録可） */
 export const REQUIRED_FIELDS = ["product", "store", "deadline", "apply_method"] as const;
+/** 値が無いとき、記載なし／未発表の申告が要る日付項目（読めない・申告なしは保留） */
+export const DATE_ABSENCE_FIELDS = ["result_at", "purchase_end"] as const;
+const DATE_ABSENCE_OK: ReadonlySet<string> = new Set(["not_stated", "not_announced"]);
 /** 未解決事項（unknowns）がこれらの項目に及ぶときは、登録可否を左右するため保留にする */
 export const BLOCKING_UNKNOWN_KEYS = ["product", "store", "chain", "target_stores", "deadline", "apply_unit", "apply_method", "store_location", "sales_channel"] as const;
 
@@ -83,6 +86,13 @@ export function assessItem(item: ValidItem, urlStatus: UrlStatus, now: Date): As
     if (observed(f[k])) continue;
     const present = !!f[k] && nonEmpty(f[k].value);
     add(present ? `srv_not_observed:${k}` : `srv_missing:${k}`);
+  }
+  // 発表日・購入期限: 値が無いときは「記載なし／未発表」と申告されたものだけ本登録できる。読めない・申告なしは保留（一次情報に本当に記載が無い案件は止めない）
+  for (const k of DATE_ABSENCE_FIELDS) {
+    const fk = f[k];
+    if (fk && nonEmpty(fk.value)) continue;
+    if (fk?.absence === "unreadable") add(`srv_unreadable:${k}`);
+    else if (!fk?.absence || !DATE_ABSENCE_OK.has(fk.absence)) add(`srv_missing:${k}`);
   }
   // 応募単位: 判定済みで、根拠が観測（store_select と per_store の区別を含む）
   if (item.applyUnit === "unknown") add("srv_missing:apply_unit");
