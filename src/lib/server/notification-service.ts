@@ -62,7 +62,7 @@ export async function runNotificationCycle(db: Db, send: PushSender, now: Date =
   for (const h of households ?? []) {
     if (onlyHousehold && h.id !== onlyHousehold) continue;
     result.households++;
-    const data = await loadAppData(db, h.id);
+    const data = await loadAppData(db, h.id, { lite: true }); // 通知判定に不要な大きな表は読まない（Egress削減）
 
     const { data: settingsRows } = await db.from("notification_settings").select("*").eq("household_id", h.id);
     const settings: Record<string, NotificationSettings> = {};
