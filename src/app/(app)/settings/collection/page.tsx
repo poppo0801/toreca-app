@@ -15,7 +15,7 @@ import { closedReviewIds } from "@/lib/server/collector/closed-ids";
 import { loadManualGroups } from "@/lib/server/collector/manual-items";
 import { assessRow, importantChains } from "@/lib/collector/assess-row";
 import { slimDraft } from "@/lib/collector/slim-draft";
-import { loadAppData } from "@/lib/server/lottery-service";
+import { loadAppDataLite } from "@/lib/server/lottery-service";
 import { computeMetrics } from "@/lib/collector/metrics";
 import { summarizeTeasers, type TeaserRow } from "@/lib/collector/teaser-summary";
 import { buildCostReport, type CandidateCostRow, type SearchStepRow } from "@/lib/collector/cost-report";
@@ -94,7 +94,7 @@ export default async function CollectionPage() {
     db.from("collection_exclusions").select("id,scope,key,label,reason_code,reason_note,active,created_at,released_at").order("created_at", { ascending: false }).limit(200),
     db.from("collection_hard_sources").select("id,scope,key,label,service_host,fail_kind,fail_count,last_checked_at,alt_source,alt_success,alt_fail,needs_manual").order("last_checked_at", { ascending: false }).limit(100),
     db.auth.getUser().then((u) => loadRunNotices(db as never, u.data.user?.id ?? null, 6)),
-    loadAppData(db as never, hhId0).catch(() => null),
+    loadAppDataLite(db as never, hhId0).catch(() => null),
   ]);
   const exInputIds = new Set((exInputRes.data ?? []).map((r) => r.id));
   const exRows = (exRes.data ?? []).map((r) => ({ ...r, draft: exInputIds.has(r.id) ? { input: true } : null }));

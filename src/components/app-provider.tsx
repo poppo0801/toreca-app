@@ -196,10 +196,10 @@ export function AppProvider({ children, repository }: { children: React.ReactNod
     if (firstLoad.current) firstLoad.current = false;
     else if (prev?.startsWith("/settings") && pathname.startsWith("/settings") && hasData.current) return;
     // 画面の移動は、表示を止めずに裏で最新化する（取得済みの画面を先に出し、内容が変わったときだけ更新）。
-    // 保存の結果で最新になっているコア画面どうしの移動は、直近15秒以内なら取り直さない（連続した切り替えでサーバーへ何度も問い合わせない）。
+    // 保存の結果で最新になっているコア画面どうしの移動は、直近2分以内なら取り直さない（全データの再取得はEgressが大きい。保存の結果で画面は最新になっている）（連続した切り替えでサーバーへ何度も問い合わせない）。
     // マスター管理・コレクション・一括登録など、画面の外でデータが変わりうる画面から戻るときは必ず取り直す
     const CORE = ["/lotteries", "/purchases", "/finance", "/records", "/battles"];
-    if (prev && CORE.includes(prev) && CORE.includes(pathname) && hasData.current && Date.now() - lastLoadAt.current < 15_000) return;
+    if (prev && CORE.includes(prev) && CORE.includes(pathname) && hasData.current && Date.now() - lastLoadAt.current < 120_000) return;
     void load();
   }, [load, pathname]);
 

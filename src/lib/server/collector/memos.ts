@@ -3,7 +3,7 @@ import { deadlinePassed } from "@/lib/collector/conditions";
 import { isMemoOpen, memoDue, memoMatchesText, memoStale, memoTargets, type MemoRow, type MemoState } from "@/lib/collector/memos";
 import { classifyFailure, FAIL_KIND_LABEL, hashNormalized, lotteryFlex } from "@/lib/collector/queue";
 import { extractPageText } from "@/lib/ai/page-text";
-import { loadAppData, type Db } from "@/lib/server/lottery-service";
+import { loadAppDataLite, type Db } from "@/lib/server/lottery-service";
 import { fetchRespectingRobots, type SafeFetchResult } from "@/lib/server/safe-fetch";
 import type { Json } from "@/types/database";
 import type { AppData } from "@/types/domain";
@@ -82,7 +82,7 @@ export async function runMemoPass(
     .sort((a, b) => (a.priority === b.priority ? 0 : a.priority === "high" ? -1 : 1) || (a.lastCheckedAt ?? "").localeCompare(b.lastCheckedAt ?? ""))
     .slice(0, opts.max ?? 10);
   if (memos.length === 0) return rep;
-  const data = opts.data ?? (await loadAppData(db, householdId));
+  const data = opts.data ?? (await loadAppDataLite(db, householdId));
   const cands = ((await db.from("collection_candidates").select("id,title,status,job_state,lottery_id,draft,reasons,memo_id").eq("household_id", householdId).in("status", ["pending", "auto_registered", "duplicate"]).order("created_at", { ascending: false }).limit(600)).data ?? []) as unknown as CandRow[];
   let boostLeft = MAX_BOOST_PER_PASS;
 
