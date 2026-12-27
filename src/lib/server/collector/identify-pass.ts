@@ -4,7 +4,7 @@ import { normUsername, usernameFromPostUrl } from "@/lib/collector/x-accounts";
 import { deepClean } from "@/lib/text-safe";
 import { loadSourceCtx } from "@/lib/server/collector/open";
 import { loadXIdentities, saveXIdentity } from "@/lib/server/collector/x-accounts";
-import { loadAppData } from "@/lib/server/lottery-service";
+import { loadAppDataLite } from "@/lib/server/lottery-service";
 import type { XClient } from "@/lib/server/collector/x-client";
 import type { XProfile } from "@/lib/collector/x-posts";
 import type { Db } from "@/lib/server/lottery-service";
@@ -59,7 +59,7 @@ function authorsOf(r: Row): string[] {
 export async function runIdentifyPass(deps: { db: Db; householdId: string; now: Date; xClient: XClient | null }, opts: { execute: boolean; maxLookups?: number; ids?: string[] }): Promise<IdentifyReport> {
   const { db, householdId, now } = deps;
   const maxLookups = Math.min(Math.max(opts.maxLookups ?? 15, 0), 30);
-  const data = await loadAppData(db, householdId);
+  const data = await loadAppDataLite(db, householdId);
   const sctx = await loadSourceCtx(db, householdId).catch(() => null);
   const aggregators = new Set([...(sctx?.aggregatorAccounts ?? [])].map((a) => a.toLowerCase()));
   const saved = await loadXIdentities(db, householdId);

@@ -5,7 +5,7 @@ import { isReady } from "@/lib/collector/ready";
 import { rebuildQueued } from "@/lib/collector/queued";
 import { aiAllowance, conditionsFromRow, processQueue, type CollectDeps } from "@/lib/server/collector/run";
 import { monthBudget } from "@/lib/server/ai-budget";
-import { loadAppData, saveLottery, type Db } from "@/lib/server/lottery-service";
+import { loadAppDataLite, saveLottery, type Db } from "@/lib/server/lottery-service";
 import { autoDedupeKey } from "@/lib/lottery-dedupe-key";
 import { SELECT_STORE_PLACEHOLDER } from "@/lib/applied-store";
 import { bumpStats } from "@/lib/server/collector/run";
@@ -102,7 +102,7 @@ export async function runReevaluation(deps: CollectDeps, opts: ReevalOptions): P
   if (!legacyMayDecide(decisionEngineOf((settings as { judgment_engine?: string }).judgment_engine))) return { ok: false, message: "新方式（AI）が判断しているため、旧方式の再評価は行いません" };
   const cond = conditionsFromRow(settings as unknown as Record<string, unknown>);
   const autoRegisterOff = (settings as { auto_register?: boolean }).auto_register === false;
-  let data = await loadAppData(db, householdId);
+  let data = await loadAppDataLite(db, householdId);
   const list = await loadReview(db, householdId, opts.ids);
   const before = list.length;
   const rows = new Map<string, ReevalRow>();
@@ -202,7 +202,7 @@ export async function runReevaluation(deps: CollectDeps, opts: ReevalOptions): P
           const m = mark(c, j, "rule");
           await db.from("collection_candidates").update({ status: "duplicate", job_state: "completed", lottery_id: rec.survivorId, reasons: [...j.reasons, rec.reason], draft: newDraft(c, j, {}, m), resolved_at: nowIso, completed_at: nowIso }).eq("id", c.id);
           note(c, j, "duplicate", "rule");
-          data = await loadAppData(db, householdId);
+          data = await loadAppDataLite(db, householdId);
           return true;
         };
         const marked = await db.from("lotteries").update({ source_kind: "auto", is_new: true, registration_path: "auto", cautions: (j.decision?.cautions ?? []) as unknown as Json, confidence: j.decision?.confidence ?? null, cautions_updated_at: nowIso, ...(dedupeKey ? { auto_dedupe_key: dedupeKey } : {}) }).eq("id", saved.value.id);
@@ -216,7 +216,7 @@ export async function runReevaluation(deps: CollectDeps, opts: ReevalOptions): P
             const m = mark(c, j, "rule");
             await db.from("collection_candidates").update({ status: "duplicate", job_state: "completed", lottery_id: existing.id, reasons: [...j.reasons, "並行して登録された同じ抽選があるため、新規カードは作らず統合しました"], draft: newDraft(c, j, {}, m), resolved_at: nowIso, completed_at: nowIso }).eq("id", c.id);
             note(c, j, "duplicate", "rule");
-            data = await loadAppData(db, householdId);
+            data = await loadAppDataLite(db, householdId);
             continue;
           }
         }
@@ -226,7 +226,7 @@ export async function runReevaluation(deps: CollectDeps, opts: ReevalOptions): P
         const m = mark(c, j, via, { registeredLotteryId: saved.value.id });
         await db.from("collection_candidates").update({ status: "auto_registered", job_state: "completed", lottery_id: saved.value.id, reasons: [...j.reasons, "確認待ち候補の再評価で自動登録しました（要チェック・応募記録は作っていません）"], draft: { ...stored, input, summary: j.rematched.summary, ...(withCaution ? { cautions: j.decision?.cautions, confidence: j.decision?.confidence } : {}), reeval: m } as unknown as Json, resolved_at: nowIso, completed_at: nowIso }).eq("id", c.id);
         note(c, j, withCaution ? "registered_caution" : "registered", via);
-        data = await loadAppData(db, householdId); // 同じ回の中で同じ抽選を二重に登録しない
+        data = await loadAppDataLite(db, householdId); // 同じ回の中で同じ抽選を二重に登録しない
       } else {
         // keep: 登録はしない。理由を最新にし、再照合で改善した内容を草稿に反映する
         const m = mark(c, j, j.improved ? "rematch" : undefined);
@@ -268,7 +268,7 @@ export async function runReevaluation(deps: CollectDeps, opts: ReevalOptions): P
       const q = await processQueue(deps, { settings, cond, data, aiLeft: aiN, timeLeft, perBatch: 4 });
       aiCalls = q.aiCalls;
       aiStop = q.stopReason ?? aiStop;
-      data = await loadAppData(db, householdId);
+      data = await loadAppDataLite(db, householdId);
       // 解析後の状態を記録（processCandidate が草稿を置き換えるため、再評価の記録を付け直す）
       for (const { c, j } of chosen) {
         const { data: now2 } = await db.from("collection_candidates").select("status,job_state,draft,reasons").eq("id", c.id).maybeSingle();

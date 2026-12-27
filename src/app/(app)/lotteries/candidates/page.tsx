@@ -4,7 +4,7 @@ import { assessRow, importantChains } from "@/lib/collector/assess-row";
 import { loadUserReviewCandidates, REVIEW_COLS, reviewCandidatesQuery } from "@/lib/server/collector/user-review-candidates";
 import { NOT_INTERNAL_TEASER } from "@/lib/collector/teaser-filter";
 import { conditionsFromRow } from "@/lib/server/collector/run";
-import { loadAppData } from "@/lib/server/lottery-service";
+import { loadAppDataLite } from "@/lib/server/lottery-service";
 import { proposalPreviewEnabled, proposalShadowViewEnabled } from "@/lib/server/proposals/flag";
 import { candidateConfirmEnabled } from "@/lib/server/proposals/confirm";
 import { draftOfOpportunities, opportunitiesOf, type OpportunityView } from "@/lib/server/proposals/candidate-view";
@@ -35,7 +35,7 @@ export default async function CandidatesPage({ searchParams }: { searchParams?: 
       : loadUserReviewCandidates(db, now, preview).then((data) => ({ data, error: null }))
     ).catch((error: unknown) => ({ data: null, error })),
     db.from("collection_settings").select("*").limit(1).maybeSingle(),
-    loadAppData(db as never, hh.data.id).catch(() => null),
+    loadAppDataLite(db as never, hh.data.id).catch(() => null),
   ]);
   if (rev.error) return <p className="text-sm text-danger" role="alert">抽選候補を読み込めませんでした。通信を確認して、画面を再読み込みしてください。</p>;
   const important = appData ? importantChains(appData) : new Set<string>();

@@ -10,7 +10,7 @@ import { chainCanonicalKey, sameChainName } from "@/lib/chain-normalize";
 import { buildDraft } from "@/lib/lottery-match";
 import type { LotteryInput } from "@/lib/lottery-input";
 import type { AnalysisPreview, InvestigationSignals, PageData, PlannerWorld } from "@/lib/agent/collection-planner/types";
-import { loadAppData, type Db } from "@/lib/server/lottery-service";
+import { loadAppDataLite, type Db } from "@/lib/server/lottery-service";
 import { loadPlannerSignals } from "@/lib/server/agent/collection-planner-world";
 import { fetchRespectingRobots } from "@/lib/server/safe-fetch";
 import type { AppData } from "@/types/domain";
@@ -48,7 +48,7 @@ export function createInvestigationWorld(o: {
 }): InvestigationWorld {
   const drafts = new Map<string, LotteryInput>();
   let data: AppData | null = null;
-  const load = async (): Promise<AppData> => (data ??= await loadAppData(o.db, o.householdId));
+  const load = async (): Promise<AppData> => (data ??= await loadAppDataLite(o.db, o.householdId));
 
   const fetchPage: PlannerWorld["fetchPage"] =
     o.fetcher ??

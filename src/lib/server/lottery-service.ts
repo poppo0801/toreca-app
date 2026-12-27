@@ -301,7 +301,7 @@ export async function loadPendingGroupProposals(db: Db, householdId?: string): P
 }
 
 
-async function loadOptional(db: Db, householdId?: string): Promise<{ battles: AppData["battles"]; settings: AppData["settings"]; chainAliases: { chain_id: string; alias: string }[]; storeAliases: { store_id: string; alias: string }[]; profileSettings: AppData["profileSettings"]; chainConditions: AppData["chainConditions"]; chainConditionStates: AppData["chainConditionStates"]; lotteryGroups: AppData["lotteryGroups"] }> {
+async function loadOptional(db: Db, householdId?: string, lite = false, keepConditions = false): Promise<{ battles: AppData["battles"]; settings: AppData["settings"]; chainAliases: { chain_id: string; alias: string }[]; storeAliases: { store_id: string; alias: string }[]; profileSettings: AppData["profileSettings"]; chainConditions: AppData["chainConditions"]; chainConditionStates: AppData["chainConditionStates"]; lotteryGroups: AppData["lotteryGroups"] }> {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- 新テーブルは生成型に無い環境でも動かす
   const from = (t: string): any => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -322,6 +322,7 @@ async function loadOptional(db: Db, householdId?: string): Promise<{ battles: Ap
     /* 未適用 */
   }
   try {
+    if (lite) throw new Error("lite"); // 軽量読み込み（通知ジョブ）では対戦記録を読まない
     const b = await scope(from("battle_records").select("*").is("archived_at", null).order("played_on", { ascending: false }).limit(5000));
     if (!b.error) {
       battles = (b.data as Database["public"]["Tables"]["battle_records"]["Row"][]).map((r) => ({
@@ -369,6 +370,7 @@ async function loadOptional(db: Db, householdId?: string): Promise<{ battles: Ap
   let chainConditions: AppData["chainConditions"];
   let chainConditionStates: AppData["chainConditionStates"];
   try {
+    if (lite && !keepConditions) throw new Error("lite"); // 軽量読み込みでは系列条件を読まない（収集側は登録の判定に使うため keepConditions で読む）
     const [cc, cs] = await Promise.all([scope(from("chain_conditions").select("*").is("archived_at", null).order("sort_order")), scope(from("chain_condition_states").select("*"))]);
     if (!cc.error && !cs.error) {
       const rows = cc.data as { id: string; chain_id: string; kind: string; label: string; params: unknown; note: string; join_prev: string; sort_order: number }[];
@@ -494,11 +496,20 @@ export const LOTTERY_APPDATA_COLS = [
   "created_at", "updated_at", "unconfirmed_fields", "cautions", "confidence", "update_history",
 ].join(",");
 
+/** 自動処理（収集・再評価・調査・候補画面）用の軽量読み込み。購入・売却・履歴・画像・対戦など、抽選の登録判定に使わない大きな表を読まない（Egress削減 #258） */
+export function loadAppDataLite(db: Db, householdId?: string): Promise<AppData> {
+  return loadAppData(db, householdId, { lite: true, keepConditions: true });
+}
+
 /**
  * 世帯の全データを読み込む。householdId を指定すると、その世帯だけに絞る
  * （service_role で複数世帯を扱う通知ジョブ用。通常のユーザー接続はRLSで自世帯のみ）。
  */
-export async function loadAppData(db: Db, householdId?: string): Promise<AppData> {
+export async function loadAppData(db: Db, householdId?: string, opts: { lite?: boolean; keepConditions?: boolean } = {}): Promise<AppData> {
+  const lite = opts.lite === true;
+  // 軽量モード（通知ジョブ専用・Egress削減）: 通知の判定に使わない大きな表（購入・売却・操作履歴・画像・対戦・開封実績など）は読まず、空にする。
+  // 読む表と判定の対応: 抽選・応募・★・アカウント・資格・スキップ規則など。購入/売却/履歴を使う画面には使わないこと。
+  const skipSel = (table: string): Promise<{ data: never[]; error: null }> => Promise.resolve({ data: [], error: null }); // eslint-disable-line @typescript-eslint/no-unused-vars
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- テーブル名ごとの型を問わない共通の取得ヘルパー
   const sel = (table: string): any => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -522,13 +533,14 @@ export async function loadAppData(db: Db, householdId?: string): Promise<AppData
     return r;
   };
   // 主要なテーブルの取得と同時に、設定・開封実績・標準画像も並行して取得する（以前は主要テーブルの後に順番に取得していた＝往復が3段増えていた。Stage 7O）
-  const optionalP = loadOptional(db, householdId);
-  const proposalsP = loadPendingGroupProposals(db, householdId); // 承認待ちのグループ候補（Stage 8F。表が無い・本番では空）
-  const usageP = loadUsage(db, householdId);
+  const optionalP = loadOptional(db, householdId, lite, opts.keepConditions === true);
+  const proposalsP = lite ? Promise.resolve([] as Awaited<ReturnType<typeof loadPendingGroupProposals>>) : loadPendingGroupProposals(db, householdId); // 承認待ちのグループ候補（Stage 8F。表が無い・本番では空）
+  const usageP = lite ? Promise.resolve({} as Awaited<ReturnType<typeof loadUsage>>) : loadUsage(db, householdId);
   // 購入記録の標準画像（Stage 7E）。取得できなくても他のデータは読み込む
   const defaultImagesP = (async () => {
     const out: NonNullable<AppData["defaultImages"]> = {};
     try {
+      if (lite) return out;
       const di = await db.from("item_default_images").select("category,sha256");
       for (const r of di.data ?? []) if (r.category === "single_card" || r.category === "other") out[r.category] = { url: `/api/default-image/${r.category}?v=${r.sha256.slice(0, 12)}` };
     } catch {
@@ -553,19 +565,19 @@ export async function loadAppData(db: Db, householdId?: string): Promise<AppData
     sel("lottery_items").limit(20000),
     sel("lottery_management").limit(5000),
     sel("applications").limit(20000),
-    sel("purchases").is("archived_at", null).limit(20000),
-    sel("purchase_items").limit(50000),
+    lite ? skipSel("purchases") : sel("purchases").is("archived_at", null).limit(20000),
+    lite ? skipSel("purchase_items") : sel("purchase_items").limit(50000),
     sel("skip_rules"),
     sel("skip_rule_exceptions"),
-    selAudit(AUDIT_APPDATA_COLS),
+    lite ? skipSel("audit_logs") : selAudit(AUDIT_APPDATA_COLS),
     sel("application_rules"),
     sel("limit_exemptions"),
     sel("chain_requirements").is("archived_at", null),
     sel("account_eligibilities").is("archived_at", null),
     sel("application_item_results").limit(50000),
-    sel("sales").is("archived_at", null).limit(20000),
-    sel("product_images"),
-    sel("product_set_items"),
+    lite ? skipSel("sales") : sel("sales").is("archived_at", null).limit(20000),
+    lite ? skipSel("product_images") : sel("product_images"),
+    lite ? skipSel("product_set_items") : sel("product_set_items"),
   ] as const);
   const failed = q.find((r) => r.error);
   if (failed?.error) throw new Error(`データの取得に失敗しました: ${failed.error.code ?? ""}`);

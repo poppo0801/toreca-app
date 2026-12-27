@@ -3,7 +3,7 @@
  * 保存は既存の登録の経路（saveLottery・サービス権限・自動収集の扱い＝新しい店舗は未確認）。登録の印は旧方式の自動登録と同じ（source_kind=auto・is_new・registration_path=auto）。
  * 通知は既存の仕様のまま（自動登録された抽選と同じ扱い）。
  */
-import { loadAppData, saveLottery, type Db } from "@/lib/server/lottery-service";
+import { loadAppDataLite, saveLottery, type Db } from "@/lib/server/lottery-service";
 import { appendSourceUrl } from "@/lib/server/collector/run";
 import { loadExcludedChains } from "@/lib/server/collector/chain-exclusion-load";
 import type { ShadowWorkerDeps } from "@/lib/server/shadow/worker";
@@ -47,7 +47,7 @@ export function autoApplyDepsFor(db: Db, householdId: string, env: Record<string
     db,
     householdId,
     env,
-    loadData: (d, h) => loadAppData(d, h),
+    loadData: (d, h) => loadAppDataLite(d, h),
     save: async (d, h, input) => {
       const s = await saveLottery(d, h, null, input, null, { asService: true, autoCollected: true });
       if (!s.ok) return { ok: false, error: s.error };
