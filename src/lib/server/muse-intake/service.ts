@@ -4,6 +4,7 @@
  * 読み取りは、候補・提案・冪等キーは索引経由の点検索（dedupe_key の unique、proposal_key の現行版 unique、(household_id, idempotency_key) の unique）。
  * 例外: 名称解決のための世帯のマスター（系列・商品と別名）は全件読み（バッチごと・種別ごとに最大1回。必要になった種別だけ。register.ts の RouteContext）。表記揺れ・前方一致の判定が全マスターとの照合を要するため。
  */
+import { createHash } from "node:crypto";
 import type { Db } from "@/lib/server/lottery-service";
 import { RouteContext, routeItem, type Route } from "./register";
 import { applyForItem, emptyApplicationCounts, type ApplicationCounts } from "./applications";
@@ -61,6 +62,15 @@ async function resolveCandidate(db: Db, householdId: string, i: ValidItem): Prom
   return null;
 }
 
+interface StoredProposal { fields: Record<string, { value?: string; basis?: string }> | null; apply_unit: string | null }
+/** 提案の対象を表す正規化済みの文字列（店舗・商品・応募単位・選択可能店舗。観測された値だけ） */
+const nzt = (x: string): string => x.normalize("NFKC").replace(/[\s\u3000]+/g, "").toLowerCase();
+const targetOf = (fields: StoredProposal["fields"], unit: string | null): string =>
+  [unit ?? "", ...["store", "chain", "product", "target_stores"].map((k) => { const f = fields?.[k]; return f && f.basis === "observed" && typeof f.value === "string" ? nzt(f.value) : ""; })].join("|");
+export const sameTarget = (stored: StoredProposal, i: ValidItem): boolean => targetOf(stored.fields, stored.apply_unit) === targetOf(i.fields as unknown as StoredProposal["fields"], i.applyUnit);
+/** 対象が違うのに同じ提案キーになる提案の、別キー用の接尾（12桁）。対象から決まるため再送でも同じ */
+export const targetHashOf = (i: ValidItem): string => createHash("sha256").update(targetOf(i.fields as unknown as StoredProposal["fields"], i.applyUnit)).digest("hex").slice(0, 12);
+
 interface ItemResult { status: "accepted" | "unchanged" | "superseded" | Rej; route: Route | null; apps?: ApplicationCounts & { pending: boolean } | null }
 
 /** 振り分けの失敗は提案の受付結果に影響させない（保留として扱い、次の再送で再試行できる） */
@@ -85,10 +95,17 @@ async function processItem(ctx: RouteContext, i: ValidItem): Promise<ItemResult>
   const { db, householdId, now } = ctx;
   const candidateId = await resolveCandidate(db, householdId, i);
   if (!candidateId) return { status: "candidate_failed", route: null };
-  const key = proposalKeyOf(candidateId, i);
   const hash = inputHashOf(i);
-  const cur = await t(db, "registration_proposals").select("id,version,input_hash").eq("household_id", householdId).eq("proposal_key", key).is("superseded_at", null).limit(1).maybeSingle();
+  // 同じ候補（同じURL/投稿）・同じ item_no でも、対象（店舗・商品・応募単位）が違う提案は別の応募機会。同じキーに束ねて版で上書きしない
+  const readCur = async (k: string) => await t(db, "registration_proposals").select("id,version,input_hash,fields,apply_unit").eq("household_id", householdId).eq("proposal_key", k).is("superseded_at", null).limit(1).maybeSingle();
+  let key = proposalKeyOf(candidateId, i);
+  let cur = await readCur(key);
   if (cur.error) return { status: "storage_failed", route: null };
+  if (cur.data && !sameTarget(cur.data as StoredProposal, i)) {
+    key = `${key.slice(0, 12)}${targetHashOf(i)}`;
+    cur = await readCur(key);
+    if (cur.error) return { status: "storage_failed", route: null };
+  }
   const c = cur.data as { id: string; version: number; input_hash: string } | null;
   const urls = [...new Set([...(i.sourceUrl ? [i.sourceUrl] : []), ...i.sourceUrls])].slice(0, 5);
   const urlStatus: UrlStatus = urls.length ? "url_from_item" : "url_missing";
