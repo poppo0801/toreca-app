@@ -1928,7 +1928,8 @@ export async function processQueue(deps: CollectDeps, ctx: QueueCtx): Promise<Qu
 export async function recheckPages(deps: CollectDeps, opts: { max: number; recheckHours: number; timeLeft: () => number }): Promise<{ checked: number; changed: number }> {
   const { db, householdId, now } = deps;
   const before = new Date(now.getTime() - opts.recheckHours * 3600_000).toISOString();
-  const cols = "id,dedupe_key,source_url,draft,status,lottery_id,page_hash,due_at,job_state,last_checked_at";
+  // Egress削減(#258): draft(大きなJSON)は一覧では読まず、内容が変わった候補だけ個別に読む
+  const cols = "id,dedupe_key,source_url,status,lottery_id,page_hash,due_at,job_state,last_checked_at";
   const dueQuery = () =>
     db
       .from("collection_candidates")
@@ -1966,7 +1967,7 @@ export async function recheckPages(deps: CollectDeps, opts: { max: number; reche
     const patch: Record<string, unknown> = { last_checked_at: now.toISOString(), page_hash: hash };
     if (c.page_hash && c.page_hash !== hash) {
       changed++;
-      const prevDraft = (c.draft as object | null) ?? {};
+      const prevDraft = ((await db.from("collection_candidates").select("draft").eq("id", c.id).maybeSingle()).data?.draft as object | null | undefined) ?? {};
       const cancel = c.lottery_id ? detectCancel(text) : null;
       if (cancel && c.lottery_id) {
         // 中止の表示: 状態の更新を提案する(確定情報は自動では書き換えない)

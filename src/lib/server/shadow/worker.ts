@@ -286,14 +286,20 @@ export async function triagePass(db: Db, triageJob: NonNullable<ShadowWorkerDeps
   const latest = new Map<string, (typeof jobs0)[number]>();
   for (const j of jobs0) if (!latest.has(j.candidate_id) || latest.get(j.candidate_id)!.created_at <= j.created_at) latest.set(j.candidate_id, j);
   const ids = [...latest.keys()];
-  const cands = ((await table(db, "collection_candidates").select("id,status,x_post_id,source_url,last_good,draft").in("id", ids.slice(0, 120))).data ?? []) as (CandidateRow & { status: string })[];
-  const byId = new Map(cands.map((c) => [c.id, c]));
+  // Egress削減(#258): 先に status と一次判定の hash だけを読み（大きな draft・last_good は読まない）、判定が要る候補だけ全文を取る
+  const slim = ((await table(db, "collection_candidates").select("id,status,tri:draft->triage->>hash").in("id", ids.slice(0, 120))).data ?? []) as { id: string; status: string; tri: string | null }[];
+  const slimById = new Map(slim.map((c) => [c.id, c]));
   const todo = [...latest.values()].filter((j) => {
-    const c = byId.get(j.candidate_id);
-    return !!c && c.status === "pending" && !((c.draft as { triage?: { v?: number; hash?: string } } | null)?.triage?.hash === j.evidence_hash);
+    const c = slimById.get(j.candidate_id);
+    return !!c && c.status === "pending" && c.tri !== j.evidence_hash;
   });
   const byHh = new Map<string, typeof todo>();
   for (const j of todo) byHh.set(j.household_id, [...(byHh.get(j.household_id) ?? []), j]);
+  // この実行で実際に判定しうるのは世帯ごとに先頭 TRIAGE_PER_RUN 件だけ
+  const needIds = [...byHh.values()].flatMap((l) => l.slice(0, TRIAGE_PER_RUN).map((j) => j.candidate_id));
+  if (!needIds.length) return out;
+  const cands = ((await table(db, "collection_candidates").select("id,status,x_post_id,source_url,last_good,draft").in("id", needIds)).data ?? []) as (CandidateRow & { status: string })[];
+  const byId = new Map(cands.map((c) => [c.id, c]));
   for (const [hid, list] of byHh) {
     const st = await loadShadowSettings(db, hid);
     if (!st || !st.enabled) { bump("disabled"); continue; }
@@ -309,7 +315,8 @@ export async function triagePass(db: Db, triageJob: NonNullable<ShadowWorkerDeps
         const batch = queue.slice(i, i + TRIAGE_CONCURRENCY);
         const each = b.left / batch.length; // 同時に呼ぶ判定で、同じ残額を二重に使わない
         const rs = await Promise.all(batch.map(async (j) => {
-          const c = byId.get(j.candidate_id)!;
+          const c = byId.get(j.candidate_id);
+          if (!c) return { outcome: "error", costJpy: 0 };
           const r = await triageJob({ householdId: hid, candidate: { id: c.id, x_post_id: c.x_post_id ?? null, source_url: c.source_url ?? null, last_good: c.last_good, draft: c.draft }, evidenceHash: j.evidence_hash, settings: st, spentTodayJpy: b.spentDay, remainingJpy: each }).catch(() => ({ outcome: "error", costJpy: 0 }));
           bump(r.outcome);
           if (r.outcome === "excluded" || r.outcome === "held" || r.outcome === "not_pending") await table(db, "shadow_jobs").update({ status: "done", locked_by: null, lease_until: null, updated_at: now().toISOString() }).eq("id", j.id).eq("status", "queued");
