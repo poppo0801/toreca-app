@@ -43,9 +43,14 @@ export async function applyApplications(ctx: RouteContext, lotteryId: string, ap
     const accountId = rows[0].id;
     const wantResult = a.status === "applied" ? "pending" : a.status;
 
-    const ex = await t(db, "applications").select("id,state,result_status").eq("lottery_id", lotteryId).eq("service_account_id", accountId).limit(1).maybeSingle();
-    const cur = ex.data as { id: string; state: string; result_status: string } | null;
-    if (ex.error) { conflict("srv_app_read_failed"); continue; }
+    // 冪等性: 同じ抽選・同じユーザー（プロフィール）の応募記録は、応募アカウントが違っても1件として扱う。
+    // 系列の付け替え（healLotteryChain）や手入力で別の応募アカウントに既存の記録があるとき、解決したアカウントで二重に作らない。
+    const own = await t(db, "service_accounts").select("id").eq("household_id", householdId).eq("managed_by_profile_id", hits[0].id).limit(100);
+    const ownIds = [...new Set([accountId, ...(((own.data ?? []) as { id: string }[]).map((r) => r.id))])];
+    const ex = await t(db, "applications").select("id,state,result_status,service_account_id").eq("lottery_id", lotteryId).in("service_account_id", ownIds).limit(20);
+    const exRows = (ex.data ?? []) as { id: string; state: string; result_status: string; service_account_id: string }[];
+    const cur = exRows.find((r) => r.service_account_id === accountId) ?? exRows[0] ?? null;
+    if (ex.error || own.error) { conflict("srv_app_read_failed"); continue; }
     if (cur) {
       // 既存の応募記録は上書きしない。同じ内容なら何もしない
       if (cur.state === "applied" && cur.result_status === wantResult) out.unchanged++;

@@ -14,11 +14,12 @@ function fakeDb(tables: Record<string, Row[]>) {
   const from = (name: string) => {
     const filters: [string, unknown][] = [];
     let patch: Row | null = null;
-    const rows = () => (tables[name] ??= []).filter((r) => filters.every(([k, v]) => r[k] === v));
+    const rows = () => (tables[name] ??= []).filter((r) => filters.every(([k, v]) => (typeof v === "function" ? (v as (x: unknown) => boolean)(r[k]) : r[k] === v)));
     const q: Record<string, unknown> = {
       select: () => q,
       eq: (k: string, v: unknown) => { filters.push([k, v]); return q; },
       is: () => q,
+      in: (k: string, vs: unknown[]) => { filters.push([k, (x: unknown) => vs.includes(x)]); return q; },
       limit: () => q,
       update: (p: Row) => { patch = p; return q; },
       maybeSingle: () => Promise.resolve({ data: rows()[0] ?? null, error: null }),
@@ -88,6 +89,21 @@ describe("Muse取込: 応募状況の反映（合成データ）", () => {
     expect(r.applied).toBe(1);
     expect(w.applications[0]).toMatchObject({ result_status: "won" });
     expect(w.applications[0].result_confirmed_at).toBeTruthy();
+  });
+
+  it("同じユーザーの応募が別の応募アカウントに既にあるときは、二重に作らない（再送でも増えない）", async () => {
+    const w = world();
+    w.service_accounts.push({ id: "A0", household_id: HH, chain_id: "C0", managed_by_profile_id: "P1", active: false });
+    w.applications.push({ id: "X", lottery_id: "L1", service_account_id: "A0", state: "applied", result_status: "pending", household_id: HH });
+    mockInsert(w);
+    setApplied.mockClear();
+    const apps = [{ applicant: "はとむぎ", status: "applied" as const, appliedAt: null }];
+    for (let n = 0; n < 2; n++) {
+      const out = await applyApplications(ctx(w), "L1", apps);
+      expect(out).toMatchObject({ applied: 0, unchanged: 1, conflict: 0 });
+    }
+    expect(setApplied).not.toHaveBeenCalled();
+    expect(w.applications).toHaveLength(1);
   });
 
   it("既存の応募記録と食い違う場合は上書きせず理由を返す", async () => {
